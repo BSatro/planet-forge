@@ -1,6 +1,6 @@
 # INTERFACES.md — stable contracts between Developer A and Developer B
 
-`CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`. Status: **v2.15** (v2.0 accepted 2026-11-24; v2.1 additive, 2026-11-27; v2.2 and v2.3 additive, 2026-11-30; v2.4 and v2.5 additive, 2026-12-01; v2.6 and v2.7 additive, 2026-12-02; v2.8 replaced the unpublished v2.7 flight contract, 2026-12-02; v2.9 restores it with a boost meter, 2026-12-03 — see TASKS FT-12; v2.10 camera-relative body + recharge after the cooldown, 2026-12-03 — see TASKS FC-12; v2.11 economy structures, additive, 2026-12-03; v2.12 base protection, 2026-12-07; v2.13 travel home / hub buttons, additive, 2026-12-08; v2.14 build menu, additive, 2026-12-08; v2.15 settlement progression replaces the unpublished structures and build menu, 2026-12-09 — see TASKS SE-11).
+`CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`. Status: **v2.17** (v2.0 accepted 2026-11-24; v2.1 additive, 2026-11-27; v2.2 and v2.3 additive, 2026-11-30; v2.4 and v2.5 additive, 2026-12-01; v2.6 and v2.7 additive, 2026-12-02; v2.8 replaced the unpublished v2.7 flight contract, 2026-12-02; v2.9 restores it with a boost meter, 2026-12-03 — see TASKS FT-12; v2.10 camera-relative body + recharge after the cooldown, 2026-12-03 — see TASKS FC-12; v2.11 economy structures, additive, 2026-12-03; v2.12 base protection, 2026-12-07; v2.13 travel home / hub buttons, additive, 2026-12-08; v2.14 build menu, additive, 2026-12-08; v2.15 settlement progression replaces the unpublished structures and build menu, 2026-12-09 — see TASKS SE-11; v2.16 developer chat commands, additive, 2026-12-12; v2.17 God-Creator view phase 1 (Creator Stations, population-driven colony, lava, 50-stud planets), 2026-12-12 — see TASKS GC-14).
 §1–4 describe the protocol that already runs (extracted from `src/` on 2026-11-24). Items marked **[NEW]** do not
 exist yet: they are the M0 work (B-0.1…B-0.4 in TASKS.md). Items marked **[D-n]** record decision D-n from
 `docs/M0_RECONCILIATION.md` §5, taken with the defaults drafted in `docs/INTERFACES_v2_PROPOSAL.md`.
@@ -96,9 +96,9 @@ Rates = token bucket per player per remote, `burst / refill per s`, from `NetCon
 | `Social_Action` | `action: "visit" \| "react" \| "showcase" \| "mine", slot?, kind?` | 4 / 1 | Live SocialService | §9 ("visit" = Planet_Visit rules, §15) |
 | `Planet_Visit` | `targetUserId? \| targetSlot? \| action: "return"` | 3 / 0.25 | Live SocialService | `{slot, host, friend, arrival: CFrame, returnTo, readOnly}` / `{destination}`; codes §15 |
 | `Flight_Toggle` | `action: "fly" \| "walk" \| "boost", reason?` | 6 / 1.5 | Gameplay FlightController | fly → effective stats + boost meter; boost → `{boostUntil, boostReadyAt, meter, meterFrom, regenAt}` (server time); codes §16 |
-| `Settlement_Request` | `action: "advance"` (v2.15; any other action → `INVALID_PAYLOAD`) | 3 / 0.5 | Gameplay SettlementService | `{from, to, stageIndex, population}`; codes `DNA_LOW {unmet}`, `INSUFFICIENT_FUNDS {unmet}`, `MAX_STAGE`, `UNKNOWN_STAGE`, `NOT_READY`; refused with `VISITING` while visiting; §21. (Replaced the unpublished `Structure_Build`, §17 / §20.) |
+| `Settlement_Request` | `action: "advance"` (v2.15; any other action → `INVALID_PAYLOAD`) | 3 / 0.5 | Gameplay SettlementService | `{from, to, stageIndex, population}`; **v2.17: while `PopulationConfig.AUTOMATIC` (default) every request answers `AUTOMATIC {population, next, nextAt, capacity}` — stages follow the population, §22**; legacy codes `DNA_LOW {unmet}`, `INSUFFICIENT_FUNDS {unmet}`, `MAX_STAGE`, `UNKNOWN_STAGE`, `NOT_READY`; refused with `VISITING` while visiting; §21. (Replaced the unpublished `Structure_Build`, §17 / §20.) |
 | `Protection_Request` | `action: "getState" \| "buyRobux"` (v2.12) | 4 / 1 | Live ProtectionService | getState → `{protected, newbie, protectedUntil, newbieUntil, protectedLeft, newbieLeft, canAttack, canBeAttacked, robuxAvailable, now}`; buyRobux → `PROMPTED` or `NOT_CONFIGURED` / MonetizationService codes; §18 |
-| `Travel_HomeHub` | `action: "home" \| "hub"` (v2.13) | 3 / 0.5 + 3 s per-player cooldown | Live TravelService | `{destination: SlotIndex \| "station", slot?, cooldown}`; then `Travel_Transition` out/in as for `Travel_Warp`; codes `INVALID_PAYLOAD`, `DEAD`, `IN_RIFT`, `HARVESTING`, `BUSY`, `COOLDOWN {retryIn}`, `NO_PLANET`, CharacterService `NOT_READY` / `NOT_FOUND` / `ALREADY_ACTIVE`; §19 |
+| `Travel_HomeHub` | `action: "home" \| "hub"` (v2.13) | 3 / 0.5 + 3 s per-player cooldown | Live TravelService | `{destination: "creator" \| "station", slot?, cooldown}` (v2.17: "home" goes to the own Creator Station, §22; was the slot); then `Travel_Transition` out/in as for `Travel_Warp`; codes `INVALID_PAYLOAD`, `DEAD`, `IN_RIFT`, `HARVESTING`, `BUSY`, `COOLDOWN {retryIn}`, `NO_PLANET`, CharacterService `NOT_READY` / `NOT_FOUND` / `ALREADY_ACTIVE`; §19 |
 | `Quest_Action` | `action: "claim", period: "day" \| "week" \| "once", index` · `action: "streak"` (v2.2) | 5 / 2 (default) | Live QuestService | §11, §11.1 |
 | `Store_Action` | `action: "catalog" \| "refresh" \| "buyPass" \| "buyProduct" \| "launch" \| "savePreset" \| "applyPreset", key?, index?` | 6 / 1 | MonetizationService | never prompts unconfigured items |
 | `LB_Request` (v2.4) | `key: "LB_PlanetStage" \| "LB_Reactions" \| "LB_Credits"` | 3 / 0.5 | Live LeaderboardService | §13; the answer comes on `LB_Response` (the `Action_Result` ack has no data) |
@@ -149,7 +149,7 @@ Order: rate limit → payload shape → `requestId` → handler in `pcall` → `
 ## 3. Module APIs that cross ownership boundaries (current)
 ### 3.1 Shared (pure, both read)
 ```lua
-WorldLayout.STATION_CENTER, .PLANET_RADIUS (160), .ORBIT_RADIUS (1100), .ACTIVE_SLOTS
+WorldLayout.STATION_CENTER, .PLANET_RADIUS (50 since v2.17; was 160), .ORBIT_RADIUS (1100), .ACTIVE_SLOTS
 WorldLayout.getSlotCenter(slot): Vector3  · isActiveSlot(slot) · getPlanetSpawn(slot) · getStationArrival(slot)
 GravityFields.*                            -- §6
 FormationDensity.*, PlanetVisualContract.* -- §7.10 / §7
@@ -173,7 +173,7 @@ LeaderboardService:GetBoard(player, key) -> LB_Response payload (yields; cached 
 ```
 ### 3.3 Server services (A exposes)
 ```lua
-CharacterService:WarpTo(player, "station" | slot): ResultCode · :PlaceCharacter(player, target) · :GetSpawnTarget(player) · :GetHomeTarget(player)   -- §6
+CharacterService:WarpTo(player, "station" | "creator" | slot): ResultCode · :PlaceCharacter(player, target) · :GetSpawnTarget(player) · :GetHomeTarget(player)   -- §6
 CharacterService.Warped: Signal(player, destination "station" | slot)   -- v2.2, fires after a successful WarpTo placed the character (quest metric "hub")
 WorldService (builds PF_World; slot models at Workspace.PF_World.Planets.Slot_<n>)
 HubService (v2.1): THE FORGE hub boards (planet registry, rift crew). Presentation only: no remotes, no public API
@@ -220,7 +220,7 @@ Formation ids in `FormationRegistry` are the visual ids; every formation must ha
 	badgesAwarded = { ["<badge id>"] = unixTime },                -- §12 badge ids Roblox confirmed (v2.3, additive)
 	badgesEarned = { [badgeKey] = unixTime },                     -- §12 event badges reached (v2.3, additive)
 	leaderboard = { [boardKey] = value },                         -- §13 last value confirmed written per leaderboard (v2.4, additive)
-	colony = { stage, hp, maxHp, storedCredits, storedMaterials = { [materialId] = n } }, -- §21 the colony (v2.15, additive)
+	colony = { stage, population, hp, maxHp, storedCredits, storedMaterials = { [materialId] = n } }, -- §21 the colony (v2.15); population §22 (v2.17, additive)
 	-- structures (§17, v2.11) is retired: SettlementService refunds what an old save still holds once and removes it
 	protection = { protectionUntil, newbieUntil },                -- §18 base protection timers, unix s (v2.12, additive)
 }
@@ -251,6 +251,8 @@ edited once shipped · reconcile fills defaults, repairs malformed values and **
 | 2.13 | 2026-12-08 | Additive (Travel Home & Hub buttons, §19). New remote `Travel_HomeHub` (C→S, rate 3 / 0.5) → Action_Result. Server `Services/TravelService` (Main ORDER after ProtectionService), shared `Config/TravelConfig` (pure `check`), client `UI/Panels/TravelButtonsPanel` (HUD widget). `Travel_Warp` and CharacterService unchanged. |
 | 2.14 | 2026-12-08 | Additive (Build Menu, §20). `Structure_Build` accepts an optional `action = "build"` (other actions → `INVALID_PAYLOAD`). Shared pure `Structures/BuildMenuModel`, client `UI/Panels/BuildMenuPanel` (HUD widget, hotkey N). No new remote, no schema change. |
 | 2.15 | 2026-12-09 | Settlement progression (§21) replaces the placeable structures (§17) and the Build menu (§20). New remote `Settlement_Request` (C→S, rate 3 / 0.5, in `NetConfig.VISIT_BLOCKED`) → Action_Result. Persisted `profile.colony = { stage, hp, maxHp, storedCredits, storedMaterials }` (SettlementRules.reconcile; no `SCHEMA_VERSION` bump); `profile.structures` is retired and refunded once (reason `ColonyRefund`). Economy reasons `ColonyAdvance`, `ColonyIncome`, `ColonyRaid`, `ColonyRefund`. Player attributes `PF_ColonyStage`, `PF_ColonyHp`, `PF_ColonyMaxHp`; planet slot attributes `PF_SettlementStage`, `PF_SettlementTag`, `PF_SettlementPopulation` (`PlanetVisualPublisher:PublishSettlement`). Server `Services/SettlementService` (Main ORDER where StructureService was) + `World/ColonyBuilder`, shared `Config/SettlementStageConfig` + `Settlement/SettlementRules`, `SettlementLayout`, `SettlementView`, client `UI/Panels/SettlementPanel` (hotkey N). ProtectionService now gates SettlementService (provider, attack gate, `ColonyDestroyed` → raid protection). Dev commands `colony`, `colonyadvance`, `colonystage`, `colonydamage` (`warzone` kept). **Removed (never published):** remote `Structure_Build`, reasons `StructureBuild` / `StructureIncome` / `StructureRaid`, dev commands `build` / `structures` / `demolish` / `structdamage`, damage code `OWN_STRUCTURE` (now `OWN_COLONY`), StructureService / StructureConfig / StructureRules / StructureBuilder / BuildMenuModel / BuildMenuPanel. Client and server changed together; logged as v2.15 pending the owner's confirmation (TASKS SE-11). |
+| 2.16 | 2026-12-12 | Additive, developer tooling only. Chat commands (`/colonystage`, `/colony`, `/colonyadvance`, `/colonydamage`, `/warzone`, `/protection`, `/dna`, `/help`): `DevCommandService` creates `TextChatService.PF_DevChatCommands` (TextChatCommands) only when developer commands are enabled; client `Controllers/DevChatController` turns each into the unchanged `Dev_Command` request; shared pure `Dev/DevChatCommands`. No remote, payload or schema change. |
+| 2.17 | 2026-12-12 | God-Creator view phase 1 (§22). **Changed:** `WorldLayout.PLANET_RADIUS` 160 → 50 (formation art scaled by R/160, `SettlementStageConfig.COLONY_POLAR_DEG` 30 → 42); `Travel_HomeHub` "home" and (re)spawns go to the owner's Creator Station (`destination = "creator"`; `Travel_Warp` "home" still the planet surface); colony stage follows `profile.colony.population` and `Settlement_Request` / `:Advance` answer `AUTOMATIC` (no cost). **Added:** `profile.colony.population` (reconcile: saved value, else the stage band's low end; no `SCHEMA_VERSION` bump); player attributes `PF_ColonyPopulation`, `PF_ColonyCapacity`, `PF_ColonyGrowth`; slot attribute `PF_LavaTier`; `Workspace.PF_CreatorStation.Slot_n`, `Workspace.PF_Lava.Slot_n`; gravity field `creator_<slot>` (uniform); CharacterService target "creator"; shared `Config/PopulationConfig`, `Config/LavaConfig`; server `World/CreatorStationBuilder`, `World/LavaBuilder`, `Services/LavaService` (Main ORDER after SettlementService); SettlementService `:SetPopulation`, `:SetHold`; `PlanetVisualPublisher:PublishSettlement(slot, stageId?, population?)`; camera "god" mode; dev commands `population`, `colonygrow`, `lava` (+ chat). No new remote. Pending the owner's confirmation (TASKS GC-14). |
 
 - **v1.11 (2026-11-23)** §7 planet scale: no attribute changes. New shared pure module `PF_Shared.Planet.FormationDensity` (only copy of the DNA → element-count formula, tier scales, site counts, variants); `PlanetVisualProfile.build` adds `spec.dna = {Life, Water, Temperature, CosmicEnergy}`; formation models carry `PFElements` (client-side, informational). `WorldLayout.PLANET_RADIUS = 160` (ADR-014 revised); `PFRadius` slot attribute is authoritative for renderers.
 - **v1.10 (2026-11-22)** DataConfig: `PRODUCTION_UNIVERSE_IDS = {}` + `PRODUCTION_UNIVERSE_ID_PENDING` (production prepared, not active); `TEST_UNIVERSE_IDS` now also gates developer commands on live servers (`DevCommandService.decideEnabled`). Tool: `ServerStorage.PF_PersistenceProbe.run({mode = "mock" | "test"})`.
@@ -269,10 +271,10 @@ GravityFields.buildDefault(): {Field}                     -- station + WorldLayo
 GravityFields.sample(fields, position): Sample            -- {id, kind: "planet"|"uniform"|"space", up, strength, altitude, center?, radius?, slot?}
 GravityFields.planetField(slot, center, radius): Field    -- B may use this to reason about "on which planet is this player"
 -- Server: PF_Server.Services.CharacterService
-CharacterService:WarpTo(player, "station" | slot): ResultCode
+CharacterService:WarpTo(player, "station" | "creator" | slot): ResultCode   -- "creator" = own Creator Station (v2.17, §22)
 CharacterService:PlaceCharacter(player, target): boolean  -- single CFrame move + velocity reset
-CharacterService:GetSpawnTarget(player): ("station" | number)?   -- the world the player is in (last warp, else home); recovery target
-CharacterService:GetHomeTarget(player): "station" | number        -- v2.1: where (re)spawns land: own slot, "station" only without a slot
+CharacterService:GetSpawnTarget(player): ("station" | "creator" | number)?   -- the world the player is in (last warp, else home); recovery target
+CharacterService:GetHomeTarget(player): "station" | "creator" | number   -- v2.17: (re)spawns land on the own Creator Station ("creator"); "station" only without a slot
 -- v2.1 planet-first spawn: join, death and Character_Recover "respawn" load the character at home (own planet;
 -- Slot_n.SpawnPoint is a SpawnLocation, Enabled = true, set as Player.RespawnLocation before every load, then placed at
 -- WorldLayout.getPlanetSpawn(slot)). Character_Recover "recover" and automatic recovery use GetSpawnTarget.
@@ -977,3 +979,64 @@ phones.
 **Dev / Studio:** dev commands `colony`, `colonyadvance`, `colonystage {stage}`, `colonydamage {amount, env?, ownerUserId?}`, `warzone {on,
 slot?}`. Studio hook `ServerStorage.PF_SettlementHook` (`state`, `setStage`, `damage(attacker?, owner, amount)`, `tick(seconds)`,
 `deposit`, `legacy(player, structures)`, `warzone`, `setHp`, `reload` = JSON round trip + reconcile + rebuild).
+
+## 22. God-Creator view & colony growth — phase 1 (v2.17, 2026-12-12, owner: Gameplay)
+The player looks down at a tiny planet from a Creator Station above it; the colony grows by itself with the population; Temperature
+turns the surface volcanic. Phase 2 (not built): the comet launcher replacing the harvester, `Comet.spec`, and the raid / economy
+rewiring around comets.
+**Scale:** `WorldLayout.PLANET_RADIUS = 50` (brief: at most 80). `FormationDensity` multiplies every formation scale by `R / 160`.
+Colony buildings are at most 1 stud (`PopulationConfig.BUILDING_MAX` / `LANDMARK_MAX` 1.0; `Population.spec` builds every look and theme
+and checks it). Characters keep their normal size.
+**Creator Station** (one per slot): `WorldLayout.CREATOR_HEIGHT` 210 (deck top above the planet centre), `CREATOR_DECK_RADIUS` 22,
+`getCreatorDeckCenter(slot)`, `getCreatorSpawn(slot)`, `getCreatorPadPosition(slot, "surface" | "forge")`, `isOnCreatorStation(slot, pos)`.
+Built at runtime by `WorldService` with `World/CreatorStationBuilder` into `Workspace.PF_CreatorStation.Slot_n` (deck, glass centre,
+railing, `SurfacePad`, `ForgePad`, SpawnLocation `CreatorSpawn`). Gravity: `GravityFields.creatorField(slot)` = uniform box
+`creator_<slot>` (half size `CREATOR_FIELD_HALF` 30 × 50 × 30) in `buildDefault`. `EvolutionClient.isOnOwnPlanet` and
+`PlanetDataService:IsOnOwnPlanet` count the own station as the own planet.
+**Travel:** CharacterService target `"creator"` (needs a slot): `GetHomeTarget` = "creator" for a player with a slot, so join and respawn
+land on the station; `WarpTo(player, "creator")`. Pads: station `SurfacePad` → own planet surface, station `ForgePad` → THE FORGE, the
+planet's pole pad → the Creator Station. `Travel_HomeHub {action = "home"}` → "creator" (MY PLANET, tooltip "Return to your Creator
+Station above your planet"). `Travel_Warp` is unchanged ("home" = planet surface).
+**God camera** (client `CameraController`, mode `"god"`): orbits the own planet centre at 230 studs (zoom 120–420 with wheel / pinch),
+pitch −58° (−85° to −12°), right-drag / touch / right stick to turn, slow idle drift. On automatically when the character's gravity field
+is `creator_<PF_Slot>`, off when it leaves; V / ButtonR3 toggles god ↔ follow on the station. `snapBehind()` (called after every warp)
+re-detects the station so a warp that lands there re-enters god view. `getMoveBasis()` in god mode is the camera yaw. API `setGod(on)`,
+`isGod()`.
+**Population** (`Config/PopulationConfig`, pure): bands `THRESHOLDS` 0 / 11 / 51 / 201 / 1001 / 5001 / 20001 → LoneSurvivor … Province,
+`MAX` 50,000; `stageFor(p)`, `bandLow(id)`, `bandTop(id)`. Capacity: `unlockedStage(dna)` = highest stage whose `minDna` (§21) the planet
+meets (a gap stops the ladder); `capacity(dna)` = inside that band, filled `BAND_FILL_MIN` 0.25 + 0.75 × (Life + Water) / 200. Growth per
+second while the owner is online: `step(p, cap, dna, dt)` = logistic `BASE_RATE 0.02 × (0.4 + 0.6 × Life/100) × (p + 1) × (1 − p/cap)`
+below capacity; above it lose `DECLINE_RATE` 1 % of the excess per second (at least `DECLINE_MIN` 0.05), never past capacity.
+`buildingCount(p)` = round(√p), max 200; `themeFor(dna, seed, i)` = "home" or a DNA theme ("water" / "life" / "energy" / "heat", about
+40 %, weighted by Water / Life / Cosmic Energy / Temperature; building 1 is always a home); `afterRaid(p)` = top of the band below
+(Lone Survivor halves); `progressToNext(p)`.
+**SettlementService** (changes to §21): every TICK the population steps (unless held), the stage follows the band (`StageChanged` reason
+`"population"`, HP kept), and the surface grows: `SettlementLayout.growthSites(slot, count, isFree?)` is a prefix-stable spiral (CELL 1.15
+studs) centred on the colony site, so buildings are only added / removed at the end (`ColonyBuilder.addBuildings` / `removeAbove`); the
+whole colony is rebuilt only when the look changes. `:Advance` → `false, "AUTOMATIC", {population, next, nextAt, capacity}`. `:SetStage`
+(dev / tests) sets the population to the band's low end and HOLDS it for the session; `:SetPopulation(player, value 1..MAX, hold?)`
+(`INVALID_AMOUNT`, `NOT_READY`); `:SetHold(player, on)`. A raid sets `afterRaid(population)` and the stage that goes with it.
+`:GetPopulation` returns the live count; `:GetColony` adds `population`, `capacity`, `growthPerSecond`, `unlockedStage`, `hold`.
+Player attributes `PF_ColonyPopulation` (whole people), `PF_ColonyCapacity`, `PF_ColonyGrowth` (people / s, 2 decimals; 0 while held);
+republished when the whole count or the capacity changes. `PlanetVisualPublisher:PublishSettlement(slot, stageId?, population?)` sets
+`PF_SettlementPopulation` to the live count.
+**Colony look** (`World/ColonyBuilder`): every building is authored at full size, pivoted on its site and `ScaleTo` min(0.16, 0.97 ×
+cap / size); Fire removed; lights kept only on the landmark and every 6th building. Theme structures: water (pond + stilt hut, dock and
+beacon from Town), life (grove, field), energy (crystal spires, ring), heat (basalt forge, lava channel, cone). Model names
+`Building_NNN`, attributes `Look`, `Theme`, `Landmark`, `Scale`.
+**HUD** (`SettlementPanel`): with population attributes present the card shows "pop. N", "Growing +X people/s · DNA allows N" /
+"Stable · …" / "Shrinking … · DNA allows only N" / "Held at …", the next stage "at N people" with progress, "Needs DNA …" and no Advance
+button. Every automatic stage change: toast "Your colony grew into a <stage>! (pop. N)" + Transformation sound, or a warning toast "Your
+colony shrank to a <stage> (pop. N)".
+**Lava** (`Config/LavaConfig` pure, `World/LavaBuilder`, `Services/LavaService`): Temperature tiers 0–20 none, 21–40 cracks, 41–60 + pools,
+61–80 + volcano cones (smoke), 81–100 + massive volcanoes, rivers and ash; counts and volcano size grow inside a tier (`features(temp)`,
+`volcanoScale(temp)`). Sites: golden spiral, prefix-stable, `SITE_MIN_SEP_DEG` 9° apart, clear of the pole / spawn / harvester zones and
+`COLONY_CLEAR_DEG` 24° around the colony (`LavaService.avoidFor(slot)`). LavaService rebuilds `Workspace.PF_Lava.Slot_n.Lava` when the
+temperature crosses a `BUCKET` of 5 (checked every 2 s), builds on ProfileLoaded, clears on slot release / leave; slot attribute
+`PF_LavaTier`; `:GetLava(player)` → `{temperature, tier, features, bucket, parts}`, `:Refresh(player)`. All lava parts are anchored and
+non-colliding (decoration; no damage in phase 1).
+**Dev / Studio:** dev commands `population {value, hold?}`, `colonygrow` (release the hold), `lava` (report); chat `/population <n>`,
+`/colonygrow`, `/lava`. `/colonystage` now replies "Colony set to <stage> (stage n) · population N, held (/colonygrow releases)". Hooks:
+`PF_SettlementHook` adds `population(player, value, hold?)`, `hold(player, on)`; `ServerStorage.PF_LavaHook` (`state(player)`,
+`refresh(player)`, `build(slot, temp)` → part count). Tests: `Population.spec` (6), `Lava.spec` (4); `Settlement.spec`, `Travel.spec`,
+`DevChat.spec`, `Harvest.spec`, `PlanetScale.spec` updated.

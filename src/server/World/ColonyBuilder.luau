@@ -3,13 +3,20 @@
 -- parts (no toolbox assets), one model per stage look (SettlementStageConfig visualTag), on the sites
 -- SettlementLayout.sites gives (first site = the landmark). Replaces World/StructureBuilder. Server-side; the model
 -- replicates (ModelStreamingMode Atomic: streams in near players).
---   build(look, sites, info) -> Model     info = { ownerName, stageName, population, hp, maxHp, seed }
+--   build(look, sites, info, themes?) -> Model   info = { ownerName, stageName, population, hp, maxHp, seed }
+--   addBuildings(model, look, sites, from, themes, info) / removeAbove(model, keep)   the colony grows / shrinks
 --   updateLabel(model, info)               the landmark's label: "<OWNER>'S <STAGE>", population, HP bar
+-- God-Creator view (2026-12-12): every building is TINY (PopulationConfig.BUILDING_SCALE, at most BUILDING_MAX
+-- studs) on a small planet, one per sqrt(population), and a share of them are DNA theme structures instead of homes:
+-- water (pond + fishing hut on stilts), life (grove, farm), energy (crystal spires), heat (basalt forge, lava).
 -- Looks: barren (survivor shelter + campfire) -> hamlet (tents around a fire) -> village (round huts, fields, a well)
 -- -> town (brick houses, market stalls, a garrison tower) -> city (towers, factories, a spaceport) -> metropolis
 -- (arcologies, an orbital tether) -> province (towers and arcologies around a capital spire).
 -- Every part is Anchored, CanTouch false; bodies collide and are queryable (future raids raycast them); glow,
 -- fire and tether parts do not.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Population = require(ReplicatedStorage.PF_Shared.Config.PopulationConfig)
 
 local ColonyBuilder = {}
 
@@ -292,7 +299,7 @@ local function label(model: Model, cf: CFrame, height: number)
 	bb.Name = "Label"
 	bb.Adornee = anchor
 	bb.Size = UDim2.fromOffset(220, 56)
-	bb.MaxDistance = 260
+	bb.MaxDistance = 650 -- readable from the Creator Station's god camera
 	bb.LightInfluence = 0
 	bb.ResetOnSpawn = false
 	local t = Instance.new("TextLabel")
@@ -332,7 +339,7 @@ local function label(model: Model, cf: CFrame, height: number)
 	bb.Parent = anchor
 end
 
-local LABEL_HEIGHT = { barren = 8, hamlet = 6, village = 8, town = 21, city = 14, metropolis = 64, province = 48 }
+local LABEL_HEIGHT = 3.2 -- studs above the landmark site (tiny colony, God-Creator view 2026-12-12)
 
 local function formatInt(n: number): string
 	local s = tostring(math.floor(n))
@@ -362,33 +369,172 @@ function ColonyBuilder.updateLabel(model: Model, info: any)
 	end
 end
 
+---------------------------------------------------------------- DNA theme structures (God-Creator view, 2026-12-12)
+-- Authored at "full" size like the homes, then scaled down with them. big = Town or later (a richer version).
+
+local function water(m: Model, cf: CFrame, _i: number, rng: Random, big: boolean)
+	cyl(m, cf * CFrame.new(0, 0.05, 0), 0.12, 6.6, rgb(214, 196, 150), Enum.Material.Sand, false)
+	local pond = cyl(m, cf * CFrame.new(0, 0.12, 0), 0.14, 5.6, C.water, Enum.Material.Glass, false)
+	pond.Transparency = 0.15
+	local hx = 1.7
+	for _, o in { Vector3.new(-1, 0, -0.9), Vector3.new(1, 0, -0.9), Vector3.new(-1, 0, 0.9), Vector3.new(1, 0, 0.9) } do
+		box(m, cf * CFrame.new(hx + o.X, 1.1, o.Z), Vector3.new(0.25, 2.2, 0.25), C.woodDark, Enum.Material.Wood, "Stilt")
+	end
+	box(m, cf * CFrame.new(hx, 2.3, 0), Vector3.new(2.8, 0.3, 2.4), C.wood, Enum.Material.WoodPlanks, "Platform")
+	box(m, cf * CFrame.new(hx, 3.1, 0), Vector3.new(2, 1.3, 1.7), rgb(120, 170, 200), Enum.Material.WoodPlanks, "Walls")
+	box(m, cf * CFrame.new(hx, 3.05, -0.86), Vector3.new(0.6, 0.9, 0.06), C.woodDark, Enum.Material.Wood, "Door")
+	gable(m, cf * CFrame.new(hx, 0, 0), 2, 1.7, 3.75, 34, rgb(70, 110, 160), Enum.Material.Slate)
+	box(m, cf * CFrame.new(-1.3, 0.3, 0.8) * CFrame.Angles(0, rng:NextNumber(0, 3), 0), Vector3.new(1.5, 0.35, 0.6), C.wood, Enum.Material.Wood, "Boat")
+	if big then
+		box(m, cf * CFrame.new(-0.4, 0.35, -1.6), Vector3.new(3.2, 0.15, 0.6), C.wood, Enum.Material.WoodPlanks, "Dock")
+		local beacon = glow(m, cf * CFrame.new(-2, 1.4, -1.6), Vector3.new(0.35, 0.35, 0.35), C.cyan, Enum.PartType.Ball)
+		box(m, cf * CFrame.new(-2, 0.6, -1.6), Vector3.new(0.2, 1.2, 0.2), C.stone, Enum.Material.Concrete, "Post")
+		light(beacon, C.cyan, 8, 1)
+	end
+end
+
+local function tree(m: Model, cf: CFrame, h: number, rng: Random)
+	cyl(m, cf * CFrame.new(0, h / 2, 0), h, 0.42, rgb(98, 70, 48), Enum.Material.Wood)
+	local greens = { rgb(74, 150, 72), rgb(58, 128, 64), rgb(96, 168, 80), rgb(44, 110, 70) }
+	local g = greens[rng:NextInteger(1, #greens)]
+	part(m, { Name = "Leaves", Shape = Enum.PartType.Ball, Size = Vector3.one * (h * 0.95), CFrame = cf * CFrame.new(0, h * 1.05, 0), Color = g, Material = Enum.Material.LeafyGrass }, true)
+	part(m, { Name = "Leaves", Shape = Enum.PartType.Ball, Size = Vector3.one * (h * 0.65), CFrame = cf * CFrame.new(h * 0.15, h * 1.55, -h * 0.1), Color = g:Lerp(Color3.new(1, 1, 1), 0.08), Material = Enum.Material.LeafyGrass }, true)
+end
+
+local function life(m: Model, cf: CFrame, _i: number, rng: Random, big: boolean)
+	local n = if big then 4 else 3
+	for k = 1, n do
+		local a = k * 2 * math.pi / n + rng:NextNumber(0, 0.6)
+		local r = rng:NextNumber(0.9, 2.1)
+		tree(m, cf * CFrame.new(math.cos(a) * r, 0, math.sin(a) * r), rng:NextNumber(1.8, 2.8), rng)
+	end
+	if big then
+		box(m, cf * CFrame.new(0, 0.1, 2.6), Vector3.new(3.6, 0.2, 1.8), rgb(120, 92, 60), Enum.Material.Ground, "Field")
+		for r = -1, 1 do
+			box(m, cf * CFrame.new(r * 1.1, 0.3, 2.6), Vector3.new(0.4, 0.35, 1.6), rgb(214, 184, 82), Enum.Material.Grass, "Crop")
+		end
+	end
+end
+
+local function energy(m: Model, cf: CFrame, _i: number, rng: Random, big: boolean)
+	cyl(m, cf * CFrame.new(0, 0.2, 0), 0.4, 3.2, C.dark, Enum.Material.Basalt)
+	local tints = { rgb(170, 110, 255), rgb(120, 200, 255), rgb(220, 140, 255) }
+	local n = if big then 5 else 3
+	for k = 1, n do
+		local a = k * 2 * math.pi / n + rng:NextNumber(0, 0.5)
+		local r = if k == 1 then 0 else rng:NextNumber(0.6, 1.1)
+		local h = (if k == 1 then 4.6 else rng:NextNumber(2, 3.4)) * (if big then 1.3 else 1)
+		local tint = tints[rng:NextInteger(1, #tints)]
+		local c = part(m, { Name = "Crystal", Size = Vector3.new(0.75, h, 0.75), CFrame = cf * CFrame.new(math.cos(a) * r, 0.4 + h / 2, math.sin(a) * r) * CFrame.Angles(rng:NextNumber(-0.2, 0.2), a, rng:NextNumber(-0.2, 0.2)) * CFrame.Angles(0, math.pi / 4, 0), Color = tint, Material = Enum.Material.Glass, Transparency = 0.15 }, true)
+		glow(m, c.CFrame * CFrame.new(0, h / 2 + 0.2, 0) * CFrame.Angles(0, math.pi / 4, 0), Vector3.new(0.5, 0.5, 0.5), tint)
+	end
+	if big then
+		local ring = cyl(m, cf * CFrame.new(0, 3.2, 0), 0.12, 3.4, C.violet, Enum.Material.Neon, false)
+		ring.Transparency = 0.35
+		light(ring, C.violet, 8, 1)
+	end
+end
+
+local function heat(m: Model, cf: CFrame, _i: number, rng: Random, big: boolean)
+	local lava = rgb(255, 110, 30)
+	box(m, cf * CFrame.new(0, 0.9, 0), Vector3.new(2.6, 1.8, 2.4), rgb(52, 44, 44), Enum.Material.Basalt, "Forge")
+	box(m, cf * CFrame.new(0, 2.0, 0), Vector3.new(2.9, 0.35, 2.7), rgb(80, 60, 52), Enum.Material.Slate, "Roof")
+	box(m, cf * CFrame.new(0.8, 2.9, 0.6), Vector3.new(0.6, 2, 0.6), rgb(60, 50, 48), Enum.Material.Brick, "Chimney")
+	glow(m, cf * CFrame.new(0, 0.9, -1.21), Vector3.new(1.2, 0.7, 0.06), lava)
+	glow(m, cf * CFrame.new(0, 0.06, -2.4) * CFrame.Angles(0, rng:NextNumber(-0.3, 0.3), 0), Vector3.new(0.4, 0.1, 2.6), lava)
+	if big then
+		for k = 0, 3 do
+			local f = 1 - k / 4
+			cyl(m, cf * CFrame.new(-2.2, 0.35 + k * 0.6, 1.6), 0.6, 3 * f + 0.4, rgb(70, 52, 48), Enum.Material.Basalt)
+		end
+		light(glow(m, cf * CFrame.new(-2.2, 2.75, 1.6), Vector3.one * 0.6, lava, Enum.PartType.Ball), lava, 8, 1.2)
+	end
+end
+
+local THEMES: { [string]: (Model, CFrame, number, Random, boolean) -> () } = { water = water, life = life, energy = energy, heat = heat }
+
 ---------------------------------------------------------------- build
 
--- sites: SettlementLayout.sites(...) (site.cf, site.index, site.landmark). Deterministic for the same seed.
-function ColonyBuilder.build(look: string, sites: { any }, info: any): Model
+local BIG_FROM = { town = true, city = true, metropolis = true, province = true }
+
+-- One building on `site`, built at authored size then scaled about the site (Population.BUILDING_SCALE, capped at
+-- BUILDING_MAX / LANDMARK_MAX studs). Fire is removed (its minimum size is huge at this scale) and only every
+-- sixth building keeps a (shortened) light, for performance.
+local function buildOne(look: string, theme: string, site: any, info: any): Model
+	local b = Instance.new("Model")
+	b.Name = string.format("Building_%03d", site.index)
+	b:SetAttribute("Look", look)
+	b:SetAttribute("Theme", theme)
+	b:SetAttribute("Landmark", site.landmark == true)
+	local rng = Random.new((tonumber(info.seed) or 0) * 131 + site.index * 977)
+	local twist = if site.landmark then 0 else ((site.index * 7) % 4) * math.pi / 2
+	local cf = site.cf * CFrame.Angles(0, twist, 0)
+	local fn = THEMES[theme]
+	if fn then
+		fn(b, cf, site.index, rng, BIG_FROM[look] == true)
+	else
+		(LOOKS[look] or barren)(b, cf, site.index, rng)
+	end
+	local lights = {}
+	for _, d in b:GetDescendants() do
+		if d:IsA("Fire") then
+			d:Destroy()
+		elseif d:IsA("PointLight") then
+			table.insert(lights, { l = d, range = d.Range })
+		end
+	end
+	b.WorldPivot = site.cf
+	local ext = b:GetExtentsSize()
+	local maxDim = math.max(ext.X, ext.Y, ext.Z, 0.01)
+	local cap = if site.landmark then Population.LANDMARK_MAX else Population.BUILDING_MAX
+	-- 3 % headroom: Roblox clamps very thin parts to a minimum size, which can push the extents just past the cap
+	local s = math.min(Population.BUILDING_SCALE, cap * 0.97 / maxDim)
+	b:ScaleTo(s)
+	local keepLight = site.landmark or site.index % 6 == 0
+	for _, x in lights do
+		if keepLight then
+			x.l.Range = math.clamp(x.range * s * 2.5, 2, 8)
+		else
+			x.l:Destroy()
+		end
+	end
+	b:SetAttribute("Scale", s)
+	return b
+end
+
+-- Adds buildings for sites[from..#sites] to the colony model. themes[i] = "home" | theme (PopulationConfig.themeFor).
+function ColonyBuilder.addBuildings(model: Model, look: string, sites: { any }, from: number, themes: { string }, info: any)
+	for i = from, #sites do
+		local site = sites[i]
+		if site and not model:FindFirstChild(string.format("Building_%03d", site.index)) then
+			buildOne(look, themes[i] or "home", site, info).Parent = model
+		end
+	end
+	if not model.PrimaryPart then
+		local first = model:FindFirstChild("Building_001")
+		model.PrimaryPart = first and first:FindFirstChildWhichIsA("BasePart", true) :: BasePart?
+	end
+end
+
+-- Removes buildings with index > keep (population fell).
+function ColonyBuilder.removeAbove(model: Model, keep: number)
+	for _, b in model:GetChildren() do
+		local n = tonumber(string.match(b.Name, "^Building_(%d+)$"))
+		if n and n > keep then
+			b:Destroy()
+		end
+	end
+end
+
+-- sites: SettlementLayout.growthSites(...) (site.cf, site.index, site.landmark); themes as in addBuildings
+-- (defaults to "home" everywhere). Deterministic for the same seed.
+function ColonyBuilder.build(look: string, sites: { any }, info: any, themes: { string }?): Model
 	local m = Instance.new("Model")
 	m.Name = "Colony"
 	m.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
-	local fn = LOOKS[look] or barren
-	local primary: BasePart? = nil
-	for _, site in sites do
-		local b = Instance.new("Model")
-		b.Name = string.format("Building_%02d", site.index)
-		b:SetAttribute("Look", look)
-		b:SetAttribute("Landmark", site.landmark == true)
-		local rng = Random.new((tonumber(info.seed) or 0) * 131 + site.index * 977)
-		local twist = if site.landmark then 0 else ((site.index * 7) % 4) * math.pi / 2
-		fn(b, site.cf * CFrame.Angles(0, twist, 0), site.index, rng)
-		b.Parent = m
-		if not primary then
-			primary = b:FindFirstChildWhichIsA("BasePart")
-		end
-	end
+	ColonyBuilder.addBuildings(m, look, sites, 1, themes or {}, info)
 	if sites[1] then
-		label(m, sites[1].cf, LABEL_HEIGHT[look] or 10)
-	end
-	if primary then
-		m.PrimaryPart = primary
+		label(m, sites[1].cf, LABEL_HEIGHT)
 	end
 	ColonyBuilder.updateLabel(m, info)
 	return m

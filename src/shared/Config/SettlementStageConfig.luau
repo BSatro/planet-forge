@@ -159,8 +159,9 @@ SettlementStageConfig.RAID_COST_SHARE = 0.1 -- raider's share of the Credits it 
 ---------------------------------------------------------------- surface layout (World/ColonyBuilder)
 
 -- Colony centre: station-relative direction this far from the north pole, on the far side from the station (the
--- pole holds the return pad, the spawn and the Gravity Harvester).
-SettlementStageConfig.COLONY_POLAR_DEG = 30
+-- pole holds the return pad, the spawn and the Gravity Harvester). 42 since the planets shrank to R = 50 (God-Creator
+-- view, 2026-12-12): the pole's keep-clear zones are fixed in studs, so they cover more degrees of a small planet.
+SettlementStageConfig.COLONY_POLAR_DEG = 42
 -- Grid of buildings per look: spacing between cell centres and the footprint radius kept clear (studs).
 SettlementStageConfig.LAYOUT = {
 	barren = { spacing = 10, footprint = 4 },

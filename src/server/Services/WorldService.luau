@@ -4,6 +4,7 @@
 --     Station                 THE FORGE (Persistent)
 --     Planets/Slot_1..8       planet core + pad + spawn + label + ownership attributes (Persistent)
 --     PlanetDetail/Slot_n_Detail  craters/boulders/formations (Atomic, streamed)
+--   Workspace.PF_CreatorStation/Slot_n   Creator Station above each planet (God-Creator view, 2026-12-12; Persistent)
 -- Built synchronously in Init (~3k parts, measured boot cost is reported in CHANGELOG).
 -- Idempotent: existing pieces are reused, not duplicated.
 
@@ -13,6 +14,7 @@ local Workspace = game:GetService("Workspace")
 local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
 local PlanetBuilder = require(script.Parent.Parent.World.PlanetBuilder)
 local StationBuilder = require(script.Parent.Parent.World.StationBuilder)
+local CreatorStationBuilder = require(script.Parent.Parent.World.CreatorStationBuilder)
 
 local WorldService = {}
 
@@ -57,6 +59,14 @@ function WorldService:Init()
 			slotModels[slot] = core
 		end
 	end
+	local creators = (Workspace:FindFirstChild("PF_CreatorStation") :: Folder?) or Instance.new("Folder")
+	creators.Name = "PF_CreatorStation"
+	creators.Parent = Workspace
+	for _, slot in WorldLayout.ACTIVE_SLOTS do
+		if not creators:FindFirstChild("Slot_" .. slot) then
+			CreatorStationBuilder.build(slot).Parent = creators
+		end
+	end
 	ready = true
 end
 
@@ -68,6 +78,11 @@ end
 
 function WorldService:GetSlotModel(slot: number): Model?
 	return slotModels[slot]
+end
+
+function WorldService:GetCreatorStation(slot: number): Model?
+	local f = Workspace:FindFirstChild("PF_CreatorStation")
+	return f and f:FindFirstChild("Slot_" .. slot) :: Model?
 end
 
 function WorldService:GetSpawnPoint(slot: number): BasePart?

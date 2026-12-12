@@ -135,7 +135,8 @@ function PlanetDataService:IsOnOwnPlanet(player: Player): (boolean, number?)
 		return false, nil
 	end
 	local dist = (root.Position - WorldLayout.getSlotCenter(slot)).Magnitude
-	return dist <= WorldLayout.PLANET_RADIUS * EvolutionConfig.ACTIONS.ON_PLANET_RADIUS_FACTOR, dist
+	-- the owner's Creator Station above the planet counts as being at the planet (God-Creator view, 2026-12-12)
+	return dist <= WorldLayout.PLANET_RADIUS * EvolutionConfig.ACTIONS.ON_PLANET_RADIUS_FACTOR or WorldLayout.isOnCreatorStation(slot, root.Position), dist
 end
 
 function PlanetDataService:NotifyChanged(player: Player, info: any)

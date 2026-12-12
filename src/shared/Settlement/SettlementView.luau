@@ -166,7 +166,46 @@ function SettlementView.describe(ctx: any): any
 	out.reason = reason
 	out.buttonText = if nxt then "Advance to " .. nxt.displayName else "Highest stage"
 	out.tooltip = SettlementView.tooltip(reason, unmet, nxt)
+	if ctx.population ~= nil then
+		SettlementView.applyPopulation(out, ctx)
+	end
 	return out
+end
+
+-- God-Creator view (2026-12-12): the stage follows the POPULATION (PopulationConfig). ctx.population / capacity /
+-- growth (people per second) / hold replace the advance button: progress = population inside its band, next stage
+-- "at N people", and a growth line ("Growing +2.4 people/s · DNA allows 715"). No cost; canAdvance is always false.
+function SettlementView.applyPopulation(out: any, ctx: any)
+	local Population = require(script.Parent.Parent.Config.PopulationConfig) :: any
+	local pop = math.max(1, math.floor(tonumber(ctx.population) or 1))
+	local cap = math.max(1, math.floor(tonumber(ctx.capacity) or pop))
+	local g = tonumber(ctx.growth) or 0
+	out.automatic = true
+	out.population = pop
+	out.popText = "pop. " .. SettlementView.formatInt(pop)
+	out.capacity = cap
+	if ctx.hold then
+		out.growthText = string.format("Held at %s people (dev)", SettlementView.formatInt(pop))
+	elseif g > 0.005 then
+		out.growthText = string.format("Growing +%s people/s · DNA allows %s", SettlementView.rate(g), SettlementView.formatInt(cap))
+	elseif g < -0.005 then
+		out.growthText = string.format("Shrinking %s people/s · DNA allows only %s", SettlementView.rate(g), SettlementView.formatInt(cap))
+	else
+		out.growthText = string.format("Stable · DNA allows %s people", SettlementView.formatInt(cap))
+	end
+	local _, target, prog = Population.progressToNext(pop)
+	if out.next and target then
+		out.next.popText = "at " .. SettlementView.formatInt(target) .. " people"
+		out.next.progress = prog
+		out.next.progressText = string.format("%d%%", math.floor(prog * 100 + 1e-6))
+		out.next.cost = {}
+		out.next.free = true
+		out.next.capped = cap < target
+	end
+	out.canAdvance = false
+	out.reason = "AUTOMATIC"
+	out.buttonText = "Grows by itself"
+	out.tooltip = if out.next and out.next.capped then "Raise the planet's DNA to let more people live here" else "Your colony grows by itself"
 end
 
 -- Why the button is disabled (or what it does).

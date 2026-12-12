@@ -4,7 +4,7 @@
 --
 -- Field kinds:
 --   "planet"  : radial gravity towards `center` inside `influence` radius.
---   "uniform" : constant direction inside an axis-aligned box (station deck).
+--   "uniform" : constant direction inside an axis-aligned box (station deck, Creator Station decks, rift arenas).
 --   "space"   : no field (returned when nothing contains the point).
 -- Highest priority wins; ties go to the field with the smallest altitude.
 
@@ -112,11 +112,32 @@ function GravityFields.riftFields(): { Field }
 	return list
 end
 
--- Default field list for the current WorldLayout (station + active slots + rift arenas).
+-- Creator Stations (God-Creator view, 2026-12-12): one flat gravity box per active slot, around its deck
+-- (WorldLayout.CREATOR_*), well clear of the planet's own field.
+function GravityFields.creatorField(slot: number): Field
+	local top = WorldLayout.getCreatorDeckCenter(slot)
+	local half = WorldLayout.CREATOR_FIELD_HALF
+	return {
+		id = "creator_" .. slot,
+		kind = "uniform",
+		priority = 10,
+		strength = GravityFields.STATION_G,
+		center = top + Vector3.new(0, half.Y - 20, 0),
+		halfSize = half,
+		up = Vector3.yAxis,
+		surfaceHeight = top.Y,
+		slot = slot,
+	}
+end
+
+-- Default field list for the current WorldLayout (station + creator stations + active slots + rift arenas).
 function GravityFields.buildDefault(): { Field }
 	local list: { Field } = { GravityFields.stationField() }
 	for _, f in GravityFields.riftFields() do
 		table.insert(list, f)
+	end
+	for _, slot in WorldLayout.ACTIVE_SLOTS do
+		table.insert(list, GravityFields.creatorField(slot))
 	end
 	for _, slot in WorldLayout.ACTIVE_SLOTS do
 		table.insert(list, GravityFields.planetField(slot, WorldLayout.getSlotCenter(slot), WorldLayout.PLANET_RADIUS))
@@ -158,6 +179,7 @@ function GravityFields.sample(fields: { Field }, position: Vector3): Sample
 					up = up,
 					strength = f.strength,
 					altitude = position.Y - (f.surfaceHeight or f.center.Y),
+					slot = f.slot,
 				}
 			end
 		end

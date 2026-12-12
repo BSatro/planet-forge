@@ -17,7 +17,11 @@ WorldLayout.SLOT_COUNT = 8
 -- influence is 2.5 R = 400 (fields never overlap: 800 < 842) and "on a planet" (EvolutionConfig 2.6 R = 416)
 -- stays inside half the spacing (421). 180 would need ORBIT_RADIUS >= 1180 or a weaker gravity reach.
 -- Formation art is scaled down around the player (FormationDensity.TIER_SCALE), the character keeps its size.
-WorldLayout.PLANET_RADIUS = 160
+-- God-Creator view (2026-12-12): 50. Each planet is a small world watched from its owner's Creator Station above
+-- it (CREATOR_* below); everything grown on it (colony, lava, formation art: FormationDensity.PLANET_SCALE) is
+-- built small to match, and players still walk on it at normal size. Gravity reach 2.5 R = 125, "on a planet"
+-- 2.6 R = 130: far inside the slot spacing (842), and below the Creator Station's gravity box (deck - 20 = 190).
+WorldLayout.PLANET_RADIUS = 50
 WorldLayout.ACTIVE_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8 }
 
 function WorldLayout.getSlotAngle(slot: number): number
@@ -91,6 +95,54 @@ end
 
 function WorldLayout.getPlanetPadPosition(slot: number): Vector3
 	return WorldLayout.getSlotCenter(slot) + Vector3.yAxis * WorldLayout.PLANET_RADIUS
+end
+
+---------------------------------------------------------------- Creator Stations (God-Creator view, 2026-12-12)
+-- One small orbital platform per slot, straight above the planet's north pole: the owner spawns there and watches
+-- the planet below (god camera). Flat gravity box around the deck (GravityFields.creatorFields). Two warp pads:
+-- "surface" (down to the planet) and "forge" (THE FORGE hub).
+WorldLayout.CREATOR_HEIGHT = 210 -- deck top above the planet centre (160 studs above a 50-stud planet's pole)
+WorldLayout.CREATOR_DECK_RADIUS = 22
+WorldLayout.CREATOR_GLASS_RADIUS = 8 -- transparent centre: the planet shows through the floor
+WorldLayout.CREATOR_PAD_RADIUS = 15 -- warp pads sit on this ring
+WorldLayout.CREATOR_FIELD_HALF = Vector3.new(30, 50, 30) -- gravity box: 20 below the deck to 80 above it
+
+-- Centre of the deck's walkable top surface.
+function WorldLayout.getCreatorDeckCenter(slot: number): Vector3
+	return WorldLayout.getSlotCenter(slot) + Vector3.yAxis * WorldLayout.CREATOR_HEIGHT
+end
+
+-- Unit direction (horizontal) from the planet towards THE FORGE: the deck's "front", where the spawn faces from.
+local function toStation(slot: number): Vector3
+	local d = WorldLayout.STATION_CENTER - WorldLayout.getSlotCenter(slot)
+	return Vector3.new(d.X, 0, d.Z).Unit
+end
+
+-- Spawn on the deck: on the outer ring opposite the pads, looking across the glass at the planet below.
+function WorldLayout.getCreatorSpawn(slot: number): CFrame
+	local c = WorldLayout.getCreatorDeckCenter(slot)
+	local fwd = toStation(slot)
+	local pos = c - fwd * (WorldLayout.CREATOR_DECK_RADIUS - 6) + Vector3.yAxis * 3.5
+	return CFrame.lookAt(pos, Vector3.new(c.X, pos.Y, c.Z))
+end
+
+-- which = "surface" | "forge": pad top centre on the deck ring (both on the station side, 50 degrees apart)
+function WorldLayout.getCreatorPadPosition(slot: number, which: string): Vector3
+	local c = WorldLayout.getCreatorDeckCenter(slot)
+	local fwd = toStation(slot)
+	local right = Vector3.yAxis:Cross(fwd).Unit
+	local a = math.rad(if which == "forge" then 25 else -25)
+	local dir = fwd * math.cos(a) + right * math.sin(a)
+	return c + dir * WorldLayout.CREATOR_PAD_RADIUS
+end
+
+-- Is `pos` on (or just above) slot's Creator Station deck?
+function WorldLayout.isOnCreatorStation(slot: any, pos: Vector3): boolean
+	if not WorldLayout.isValidSlot(slot) then
+		return false
+	end
+	local d = pos - WorldLayout.getCreatorDeckCenter(slot)
+	return Vector3.new(d.X, 0, d.Z).Magnitude <= WorldLayout.CREATOR_DECK_RADIUS + 6 and d.Y >= -20 and d.Y <= 60
 end
 
 return WorldLayout

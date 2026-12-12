@@ -206,39 +206,39 @@ return function(ctx: any)
 		expect((R.legacyRefund(nil))).toBe(nil)
 	end)
 
-	it("surface: every stage's buildings fit on a slot, clear of the pad / spawn / harvester, deterministic", function()
+	it("surface: a growing colony's sites fit on a slot, clear of the pad / spawn / harvester, prefix-stable", function()
+		local P = ctx.require(Shared.Config.PopulationConfig)
 		for _, slot in { 1, 4, 7 } do
 			local blocked = L.blockedZones(slot)
 			local center = WorldLayout.getSlotCenter(slot)
-			for n = 0, 6 do
-				local def = Cfg.STAGES[n]
-				local sites = L.sites(slot, def.maxStructuresOnSurface, def.visualTag)
-				expect(#sites).toBe(def.maxStructuresOnSurface)
-				expect(sites[1].landmark).toBe(true)
-				local ang = L.footprintAng(Cfg.LAYOUT[def.visualTag].footprint)
-				for i, s in sites do
-					expect(L.clearance(s.dir, ang, blocked) >= 0).toBe(true)
-					expect(math.abs((s.cf.Position - center).Magnitude - WorldLayout.PLANET_RADIUS) < 1e-3).toBe(true)
-					expect(s.cf.UpVector:Dot(s.dir) > 0.999).toBe(true)
-					for j = i + 1, #sites do
-						expect((s.cf.Position - sites[j].cf.Position).Magnitude > Cfg.LAYOUT[def.visualTag].spacing * 0.9).toBe(true)
-					end
+			local sites = L.growthSites(slot, P.MAX_BUILDINGS)
+			expect(#sites).toBe(P.MAX_BUILDINGS)
+			expect(sites[1].landmark).toBe(true)
+			local ang = L.footprintAng(P.CELL * 0.35)
+			for i, st in sites do
+				expect(L.clearance(st.dir, ang, blocked) >= 0).toBe(true)
+				expect(math.abs((st.cf.Position - center).Magnitude - WorldLayout.PLANET_RADIUS) < 1e-3).toBe(true)
+				expect(st.cf.UpVector:Dot(st.dir) > 0.999).toBe(true)
+				for j = i + 1, math.min(#sites, i + 40) do
+					expect((st.cf.Position - sites[j].cf.Position).Magnitude > P.CELL * 0.9).toBe(true)
 				end
 			end
+			-- prefix-stable: the first 30 of 31 are the 30 of 30 (old buildings never move as people arrive)
+			local a, b = L.growthSites(slot, 30), L.growthSites(slot, 31)
+			for k = 1, 30 do
+				expect(a[k].cf.Position:FuzzyEq(b[k].cf.Position, 1e-6)).toBe(true)
+			end
 		end
-		local a = L.sites(2, 16, "town")
-		local b = L.sites(2, 16, "town")
-		expect(a[7].cf.Position:FuzzyEq(b[7].cf.Position, 1e-6)).toBe(true)
-		-- rocks: an isFree that refuses a cell pushes the building to the next ring
+		-- rocks: an isFree that refuses a cell pushes the building to the next cell
 		local skipFirst = true
-		local s = L.sites(1, 4, "hamlet", function(_dir: Vector3): boolean
+		local s2 = L.growthSites(1, 4, function(_dir: Vector3): boolean
 			if skipFirst then
 				skipFirst = false
 				return false
 			end
 			return true
 		end)
-		expect(#s).toBe(4)
+		expect(#s2).toBe(4)
 	end)
 
 	it("card: stage, population, production, next stage requirements / cost, button reasons, toasts", function()
@@ -382,51 +382,36 @@ return function(ctx: any)
 		return { colony = R.reconcile({ stage = stage }), currencies = { Credits = credits }, materials = mats, planet = { dna = dna } }
 	end
 
-	it("service: Advance checks DNA and cost, pays once, moves one stage, publishes, fires StageChanged", function()
+	it("service: the stage follows the population; Advance answers AUTOMATIC; SetStage / SetPopulation", function()
+		local P = ctx.require(Shared.Config.PopulationConfig)
 		local w = { profiles = {}, marked = {}, txs = {}, published = {} }
 		local S = loadService(w)
 		local p = fakePlayer(11)
-		w.profiles[p] = profile("LoneSurvivor", 0, {}, {})
+		w.profiles[p] = profile("LoneSurvivor", 0, {}, { Life = 12, Water = 6 })
 		local ok, code, data = S:Advance(p)
 		expect(ok).toBe(false)
-		expect(code).toBe("DNA_LOW")
-		expect(#data.unmet).toBe(2)
-		expect(#w.txs).toBe(0)
-		w.profiles[p].planet.dna = { Life = 12, Water = 6 }
+		expect(code).toBe("AUTOMATIC")
+		expect(data.population).toBe(1)
+		expect(data.next).toBe("Hamlet")
+		expect(data.nextAt).toBe(11)
+		expect(data.capacity).toBe(P.capacity({ Life = 12, Water = 6 }))
+		expect(#w.txs).toBe(0) -- nothing paid any more
 		local fired = {}
 		S.StageChanged:Connect(function(pl, a, b, reason)
 			table.insert(fired, { a, b, reason })
 		end)
-		local ok2, code2, data2 = S:Advance(p) -- free step: no transaction
-		expect(ok2).toBe(true)
-		expect(code2).toBe("OK")
-		expect(data2.to).toBe("Hamlet")
-		expect(#w.txs).toBe(0)
-		expect(S:GetStage(p)).toBe("Hamlet")
-		expect(S:GetStageIndex(p)).toBe(2)
-		expect(p.attrs.PF_ColonyStage).toBe("Hamlet")
-		expect(p.attrs.PF_ColonyHp).toBe(Cfg.MAX_HP)
-		expect(fired[1][1]).toBe("LoneSurvivor")
-		expect(fired[1][2]).toBe("Hamlet")
-		expect(fired[1][3]).toBe("advance")
-		-- Hamlet -> Village: Village's DNA, Hamlet's cost (500 Credits + 20 Ice), paid in one ColonyAdvance transaction
-		w.profiles[p].planet.dna = FULL_DNA
-		expect((select(2, S:Advance(p)))).toBe("INSUFFICIENT_FUNDS")
-		w.profiles[p].currencies.Credits = 600
-		w.profiles[p].materials = { IceMatter = 20 }
-		w.payFails = true
-		expect((select(2, S:Advance(p)))).toBe("INSUFFICIENT_FUNDS") -- the economy's answer wins; no stage change
-		expect(S:GetStage(p)).toBe("Hamlet")
-		w.payFails = false
-		local ok3 = S:Advance(p)
-		expect(ok3).toBe(true)
-		local last = w.txs[#w.txs]
-		expect(last.reason).toBe("ColonyAdvance")
-		expect(last.tx.currencies.Credits).toBe(-500)
-		expect(last.tx.materials.IceMatter).toBe(-20)
+		expect((S:SetPopulation(p, 60))).toBe(true) -- not spawned: stage still follows
 		expect(S:GetStage(p)).toBe("Village")
 		expect(S:GetPopulation(p)).toBe(60)
 		expect(S:GetProduction(p).Credits).toBe(1.5)
+		expect(select(2, S:SetPopulation(p, 0))).toBe("INVALID_AMOUNT")
+		expect(select(2, S:SetPopulation(p, P.MAX + 1))).toBe("INVALID_AMOUNT")
+		expect((S:SetStage(p, "City"))).toBe(true)
+		expect(S:GetPopulation(p)).toBe(1001)
+		expect(S:GetStage(p)).toBe("City")
+		expect(p.attrs.PF_ColonyStage).toBe("City")
+		expect(p.attrs.PF_ColonyPopulation).toBe(1001)
+		expect(fired[#fired][2]).toBe("City")
 		expect(table.find(w.marked, "colony") ~= nil).toBe(true)
 	end)
 
@@ -438,7 +423,6 @@ return function(ctx: any)
 		expect((S:SetStage(p, "City"))).toBe(true)
 		expect(S:GetStage(p)).toBe("City")
 		expect(select(2, S:SetStage(p, "Nope"))).toBe("UNKNOWN_STAGE")
-		expect(select(2, S:CanAdvance(p))).toBe("INSUFFICIENT_FUNDS")
 		expect(S:IsProtected(p)).toBe(true) -- no provider: protected
 		S:SetProtectionProvider(function()
 			return false, false
@@ -459,7 +443,9 @@ return function(ctx: any)
 		w.profiles[raider] = profile("LoneSurvivor", 0, {}, {})
 		S:Init()
 		w.onLoaded(owner, 1) -- the profile loads: the colony spawns on slot 1
-		expect(S:GetColony(owner).buildings).toBe(16)
+		local P = ctx.require(Shared.Config.PopulationConfig)
+		expect(S:GetColony(owner).population).toBe(201) -- an old Town save starts at the Town band
+		expect(S:GetColony(owner).buildings).toBe(P.buildingCount(201))
 		expect(w.published[#w.published].stage).toBe("Town")
 		local function hit(attacker: any, amount: any): (boolean, string, any)
 			return S:DamageColony(attacker, 21, amount, "spec")
@@ -502,7 +488,8 @@ return function(ctx: any)
 		expect(col.hp).toBe(Cfg.MAX_HP)
 		expect(col.storedCredits).toBe(0)
 		expect(next(col.storedMaterials)).toBe(nil)
-		expect(col.buildings).toBe(9)
+		expect(col.population).toBe(200) -- one stage of people lost
+		expect(col.buildings).toBe(P.buildingCount(200))
 		local last = w.txs[#w.txs]
 		expect(last.reason).toBe("ColonyRaid")
 		expect(last.tx.currencies.Credits).toBe(50 + math.floor(2000 * Cfg.RAID_COST_SHARE))

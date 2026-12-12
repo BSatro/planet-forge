@@ -267,7 +267,9 @@ function EvolutionClient.isOnOwnPlanet(): boolean
 	if type(slot) ~= "number" or not root then
 		return false
 	end
+	-- the own Creator Station above the planet counts too (God-Creator view, 2026-12-12)
 	return (root.Position - WorldLayout.getSlotCenter(slot)).Magnitude <= WorldLayout.PLANET_RADIUS * EvolutionConfig.ACTIONS.ON_PLANET_RADIUS_FACTOR
+		or WorldLayout.isOnCreatorStation(slot, root.Position)
 end
 
 local function revision(): number?

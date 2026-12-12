@@ -42,7 +42,8 @@ end
 
 -- The colony on a slot (SettlementService, 2026-12-09): stage id, look (visualTag) and population as public
 -- attributes of the planet model (SettlementStageConfig.PLANET_ATTR). stageId = nil clears them (slot released).
-function PlanetVisualPublisher:PublishSettlement(slot: number, stageId: string?)
+-- population (God-Creator view, 2026-12-12): the colony's live population; omitted = the stage's nominal value.
+function PlanetVisualPublisher:PublishSettlement(slot: number, stageId: string?, population: number?)
 	local model = WorldService:GetSlotModel(slot)
 	if not model then
 		return
@@ -51,7 +52,7 @@ function PlanetVisualPublisher:PublishSettlement(slot: number, stageId: string?)
 	local A = SettlementStageConfig.PLANET_ATTR
 	model:SetAttribute(A.STAGE, if def then def.id else nil)
 	model:SetAttribute(A.TAG, if def then def.visualTag else nil)
-	model:SetAttribute(A.POPULATION, if def then def.population else nil)
+	model:SetAttribute(A.POPULATION, if def then (population or def.population) else nil)
 end
 
 function PlanetVisualPublisher:PublishPlayer(player: Player)

@@ -334,6 +334,15 @@ end
 
 -- Repairs profile.colony (returns a clean table). A valid-looking but unknown stage id is KEPT (a rolled-back future
 -- stage never deletes player data; it produces nothing and can't advance until the stage exists again).
+-- lazy: PopulationConfig requires SettlementStageConfig only, but keep the rules module's load order independent
+local populationMod: any = nil
+local function getPopulation(): any
+	if not populationMod then
+		populationMod = require(script.Parent.Parent.Config.PopulationConfig)
+	end
+	return populationMod
+end
+
 function SettlementRules.reconcile(saved: any): any
 	local c = if type(saved) == "table" then saved else {}
 	local stage = c.stage
@@ -354,7 +363,18 @@ function SettlementRules.reconcile(saved: any): any
 		end
 	end
 	local credits = if isFinite(c.storedCredits) and c.storedCredits > 0 then c.storedCredits else 0
-	return { stage = stage, hp = hp, maxHp = maxHp, storedCredits = credits, storedMaterials = mats }
+	-- population (God-Creator view, 2026-12-12): drives the stage. Old saves without it start at their stage's band.
+	local Population = getPopulation()
+	local pop: number
+	if isFinite(c.population) and c.population >= 1 then
+		pop = math.min(c.population, Population.MAX)
+	else
+		pop = math.max(1, Population.bandLow(if Config.get(stage) then stage else Config.FIRST))
+	end
+	if Config.get(stage) then
+		stage = Population.stageFor(pop) -- a known stage always matches its population
+	end
+	return { stage = stage, hp = hp, maxHp = maxHp, storedCredits = credits, storedMaterials = mats, population = pop }
 end
 
 -- One-time refund of the retired placeable structures (profile.structures of the 2026-12-03..08 builds): the build

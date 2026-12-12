@@ -25,6 +25,7 @@ local ORDER = {
 	"SocialService", -- Live Gameplay: planet visits, presence, reactions, showcase tokens
 	"FlightController", -- Gameplay: EVA flight (Flight_Toggle; client physics, server-authored PF_Flying + boost meter)
 	"SettlementService", -- Gameplay: the planet's colony (Settlement_Request; stages, production, HP / raids, profile.colony)
+	"LavaService", -- Gameplay: volcanism from Temperature DNA (God-Creator view; cracks -> pools -> cones -> massive)
 	"HubService", -- Developer A: THE FORGE social hub boards (planet registry, rift crew); presentation only
 	"MonetizationService", -- Monetization: game passes, the single ProcessReceipt handler, store actions
 	"ProtectionService", -- Live Gameplay: base protection timers (newbie / login / raid / level / Robux; damage gate)

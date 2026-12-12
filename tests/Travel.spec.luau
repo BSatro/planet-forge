@@ -126,7 +126,7 @@ return function(ctx: any)
 		return w
 	end
 
-	it("service: hub -> station, home -> the player's own slot (server-resolved), data carries the cooldown", function()
+	it("service: hub -> station, home -> the player's own Creator Station (needs a slot), data carries the cooldown", function()
 		local w = world()
 		local S = loadService(w.stubs)
 		local ok, code, data = S:Request(fakePlayer(100), "hub")
@@ -138,7 +138,8 @@ return function(ctx: any)
 		local ok2, code2, data2 = S:Request(fakePlayer(100), "home") -- a different player: own cooldown
 		expect(ok2).toBe(true)
 		expect(code2).toBe("OK")
-		expect(w.warps[2]).toBe(w.slot)
+		expect(w.warps[2]).toBe("creator") -- God-Creator view (2026-12-12): home = the own Creator Station
+		expect(data2.destination).toBe("creator")
 		expect(data2.slot).toBe(w.slot)
 		S:Start()
 		expect(type(w.bound.Travel_HomeHub)).toBe("function")
@@ -196,7 +197,7 @@ return function(ctx: any)
 		local panel = (ui:FindFirstChild("Panels") :: Instance):FindFirstChild("TravelButtonsPanel") :: ModuleScript
 		expect(panel ~= nil).toBe(true)
 		expect(loadstring(panel.Source) ~= nil).toBe(true)
-		for _, s in { "My Planet", "THE FORGE", "Planet Slot %d", "Return to your own planet", "Return to THE FORGE station" } do
+		for _, s in { "My Planet", "THE FORGE", "Planet Slot %d", "Return to your Creator Station above your planet", "Return to THE FORGE station" } do
 			expect(string.find(panel.Source, s, 1, true) ~= nil).toBe(true)
 		end
 		local uic = (ui:FindFirstChild("UIController") :: ModuleScript).Source

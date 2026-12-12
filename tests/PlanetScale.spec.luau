@@ -15,7 +15,7 @@ return function(ctx: any)
 	local R = WorldLayout.PLANET_RADIUS
 
 	it("RADIUS: 8 planets on the ring keep gravity, 'on planet' and LOD ranges apart", function()
-		expect(R).toBe(160)
+		expect(R).toBe(50) -- tiny planet, God-Creator view (2026-12-12); was 160
 		local spacing = (WorldLayout.getSlotCenter(1) - WorldLayout.getSlotCenter(2)).Magnitude
 		expect(2 * R * GravityFields.INFLUENCE_FACTOR < spacing).toBe(true) -- gravity fields never overlap
 		expect(R * EvolutionConfig.ACTIONS.ON_PLANET_RADIUS_FACTOR < spacing / 2).toBe(true)

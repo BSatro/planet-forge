@@ -35,7 +35,7 @@ local COMPACT_W = 2 * COMPACT_BUTTON_W + Sp.xs + 2 * Sp.s
 local DOCK_COLUMN = Sp.m + 64 + Sp.s -- the vertical hex dock (Hud.layout)
 local FAN_COLUMN = 88 + Sp.s -- the Systems fan opens left of the dock
 
-TravelButtonsPanel.TOOLTIP_HOME = "Return to your own planet"
+TravelButtonsPanel.TOOLTIP_HOME = "Return to your Creator Station above your planet"
 TravelButtonsPanel.TOOLTIP_HUB = "Return to THE FORGE station"
 
 local MESSAGES: { [string]: string } = {

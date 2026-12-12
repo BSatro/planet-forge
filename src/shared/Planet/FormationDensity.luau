@@ -18,6 +18,8 @@
 --   "spread"   every element is its own small site (more lakes, lava pools, cracks, veins across the world)
 -- level (0..1) = growth on the curve: renderers use it for variety (tree / crystal variants) never for counts.
 
+local WorldLayout = require(script.Parent.Parent.Config.WorldLayout)
+
 local FormationDensity = {}
 
 -- Art scale by tier (formations were authored for the 96-stud prototype planet; see ADR-014 rev. 2026-11-23).
@@ -27,6 +29,10 @@ FormationDensity.TIER_SCALE = { [1] = 0.6, [2] = 0.6, [3] = 0.66, [4] = 0.66, [5
 FormationDensity.GENERIC_PROP_SCALE = 0.62
 -- Prototype radius the art and the exclusion zones were authored on (stud sizes are kept, angles derive from R)
 FormationDensity.REFERENCE_RADIUS = 96
+-- God-Creator view (2026-12-12): planets shrank from 160 to WorldLayout.PLANET_RADIUS (50), so every art scale is
+-- multiplied by R / 160 — formations read as small details of a tiny world (TIER_SCALE x 0.3125).
+FormationDensity.PLANET_SCALE = WorldLayout.PLANET_RADIUS / 160
+FormationDensity.GENERIC_PROP_SCALE *= FormationDensity.PLANET_SCALE
 
 export type DensitySpec = {
 	mode: string, -- "cluster" | "spread"
@@ -65,7 +71,7 @@ function FormationDensity.isDensity(id: string): boolean
 end
 
 function FormationDensity.scaleFor(def: any): number
-	return FormationDensity.TIER_SCALE[def.tier or 1] or 0.66
+	return (FormationDensity.TIER_SCALE[def.tier or 1] or 0.66) * FormationDensity.PLANET_SCALE
 end
 
 function FormationDensity.footprintStuds(def: any): number

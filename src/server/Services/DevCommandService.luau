@@ -14,9 +14,14 @@
 --           sell {materialId,amount} | upgrade {upgradeId} | dna {paramId,value} | branch {branchId}
 --           unlock {section,id} | discover {id} | failnext {count}  (mock store only)
 --           colony | colonyadvance | colonystage {stage} | colonydamage {amount, env?, ownerUserId?} | warzone {on, slot?}
+--           population {value, hold?} | colonygrow | lava   (population-driven colony + volcanism, 2026-12-12)
 --           (the planet's colony, SettlementService 2026-12-09; replaced the structure commands)
 --           protection {clear?, seconds?}   base protection state; clear = end newbie + timed protection, seconds =
 --           grant (ProtectionService 2026-12-07)
+-- Chat (2026-12-12): while enabled, TextChatCommands for PF_Shared.Dev.DevChatCommands.CHAT ("/colonystage 2", "/colony",
+--   "/help", ...) are created HERE, on the server, so typed command lines are swallowed and never reach the public chat;
+--   each client's Controllers/DevChatController handles Triggered and sends the normal Dev_Command request. Roblox's
+--   own "/help" is disabled on such servers so "/help" lists the developer commands.
 
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -35,6 +40,8 @@ local ClientDataService = require(script.Parent.ClientDataService)
 local EvolutionService = require(script.Parent.EvolutionService)
 local SettlementService = require(script.Parent.SettlementService)
 local ProtectionService = require(script.Parent.ProtectionService)
+local LavaService = require(script.Parent.LavaService)
+local DevChatCommands = require(ReplicatedStorage.PF_Shared.Dev.DevChatCommands)
 
 local DevCommandService = {}
 
@@ -210,6 +217,21 @@ COMMANDS.colonystage = function(player, args)
 	return SettlementService:SetStage(player, arg(args, "stage"), "dev")
 end
 
+-- God-Creator view (2026-12-12): population drives the stage. colonystage / population hold the value this session;
+-- colonygrow releases it (growth from DNA again).
+COMMANDS.population = function(player, args)
+	return SettlementService:SetPopulation(player, arg(args, "value"), arg(args, "hold") ~= false)
+end
+
+COMMANDS.colonygrow = function(player)
+	SettlementService:SetHold(player, false)
+	return true, "OK", SettlementService:GetColony(player)
+end
+
+COMMANDS.lava = function(player)
+	return true, "OK", LavaService:GetLava(player)
+end
+
 COMMANDS.colonydamage = function(player, args)
 	if arg(args, "env") == true then
 		return SettlementService:DamageColony(nil, player, arg(args, "amount"), "dev")
@@ -296,6 +318,29 @@ function DevCommandService:Init()
 	end
 end
 
+-- Chat commands (see header): created only on servers where developer commands are enabled.
+local function createChatCommands()
+	local TextChatService = game:GetService("TextChatService")
+	if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService or TextChatService:FindFirstChild("PF_DevChatCommands") then
+		return
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "PF_DevChatCommands"
+	folder.Archivable = false
+	for _, c in DevChatCommands.CHAT do
+		local cmd = Instance.new("TextChatCommand")
+		cmd.Name = "PF_Dev_" .. c.name
+		cmd.PrimaryAlias = c.alias
+		cmd.Parent = folder
+	end
+	folder.Parent = TextChatService
+	local builtin = TextChatService:WaitForChild("TextChatCommands", 10)
+	local help = builtin and builtin:WaitForChild("RBXHelpCommand", 10)
+	if help and help:IsA("TextChatCommand") then
+		help.Enabled = false
+	end
+end
+
 function DevCommandService:Start()
 	if not enabled then
 		return
@@ -307,6 +352,7 @@ function DevCommandService:Start()
 		return DevCommandService:Run(player, p.command, p.args)
 	end)
 	print("[PF][Dev] developer commands ENABLED (environment is not production)")
+	task.spawn(createChatCommands)
 	-- Studio-only server-side hook for automated tests (MCP / command bar run in a separate VM).
 	-- Lives in ServerStorage: clients cannot see or invoke it.
 	if RunService:IsStudio() then

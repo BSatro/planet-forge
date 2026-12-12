@@ -377,3 +377,35 @@ Reverted on 2026-12-03 at the owner's request ("overcomplicated", unwanted fuel)
 - [ ] SE-16 Raids: an attack remote / weapon must call `SettlementService:DamageColony(attacker, ownerUserId, amount)` (protection, gate and war-zone rules are enforced there); the raider-reward path is covered by the stubbed two-player spec only (solo Play has one player)
 - [ ] SE-17 Not Play-tested: `Settlement_Request` → VISITING while visiting (needs two players); covered by NetConfig.VISIT_BLOCKED + the wiring spec
 - [ ] SE-18 Seen while testing, not caused by this change: on desktop the Resources chip row runs under the top-centre ProtectionChip once the player holds 5+ material types
+
+## Dev Command Chat Integration (2026-12-12, see CHANGELOG) — Studio place (Team Create), saved as version 267, not published
+- [x] DC-1 **DevChatCommands** (`PF_Shared.Dev`, pure): parse / format / helpText for /colonystage, /colony, /colonyadvance, /colonydamage, /warzone, /protection, /dna, /help
+- [x] DC-2 **DevCommandService** (additive): creates the TextChatCommands on the server when enabled (typed lines never reach public chat), disables Roblox's `/help` there; `Dev_Command` unchanged
+- [x] DC-3 **DevChatController** (client, init from Main): connects Triggered, sends Dev_Command, shows the reply as a system message
+- [x] DC-4 Tests: `DevChat.spec` 4 tests; suite 27 specs **260/260**; require **101/101**; client compile 81/81
+- [x] DC-5 Play in the real chat: every DoD command worked; no command line was delivered to the channel; console clean
+- [ ] DC-6 Not tested: a live test experience with a non-developer (expect "ERROR: NOT_AUTHORIZED"); chat window look checked only through the channel (CoreGui is not captured)
+
+## God-Creator View & Colony Growth — phase 1 (2026-12-12, see CHANGELOG) — Studio place (Team Create), saved as version 271, not published
+- [x] GC-0 Safety: hash-guarded pushes; final drift check 218 scripts in Studio = repo, 0 differences; nothing deleted (built alongside); no new remote; Travel_Warp / Travel_Transition / Character_Recover / Action_Result / Fx_Play / Dev_Command unchanged
+- [x] GC-1 **Scale**: `WorldLayout.PLANET_RADIUS` 160 → 50; FormationDensity × R/160; `COLONY_POLAR_DEG` 30 → 42; buildings ≤ 1 stud (BUILDING_MAX / LANDMARK_MAX 1.0, tested)
+- [x] GC-2 **Creator Station** per slot (WorldLayout creator API, `CreatorStationBuilder`, WorldService builds `PF_CreatorStation.Slot_n`, uniform gravity field `creator_<slot>`); counts as the own planet (EvolutionClient, PlanetDataService)
+- [x] GC-3 **Spawn / travel**: CharacterService target "creator" (home target, respawn), pads SurfacePad → surface, ForgePad → hub, pole pad → station; `Travel_HomeHub` home → "creator"; MY PLANET tooltip
+- [x] GC-4 **God camera** (CameraController "god"): auto on the own station, V / R3 toggle, zoom 120–420, idle drift; re-armed after warps (bug found in Play)
+- [x] GC-5 **PopulationConfig** (bands from the brief, DNA capacity, logistic growth / decline, building count, themes, raids)
+- [x] GC-6 **SettlementService**: population tick, stage follows the band, prefix-stable growth (add / remove at the edge), `:Advance` → AUTOMATIC, `:SetPopulation`, `:SetHold`, attributes PF_ColonyPopulation / Capacity / Growth, `profile.colony.population`
+- [x] GC-7 **ColonyBuilder**: tiny scaled buildings, DNA theme structures (water / life / energy / heat), `addBuildings` / `removeAbove`
+- [x] GC-8 **Lava**: LavaConfig tiers 0-20 / 21-40 / 41-60 / 61-80 / 81-100, LavaBuilder (cracks, pools, cones + smoke, massive volcanoes, rivers, ash), LavaService (bucket rebuild, `PF_LavaTier`, hook)
+- [x] GC-9 **SettlementPanel**: live population, growth / cap line, "at N people", no Advance button, automatic grew / shrank toasts
+- [x] GC-10 Dev: commands + chat `/population`, `/colonygrow`, `/lava`; hooks `population`, `hold`, `PF_LavaHook`
+- [x] GC-11 Tests: `Population.spec` 6, `Lava.spec` 4; updated Settlement, Travel, DevChat, Harvest, PlanetScale; suite **29 specs 270/270**; require **106/106**; client compile **81/81**
+- [x] GC-12 Play: station spawn + god view, V toggle, all three pads, MY PLANET, growth with DNA, `/population` toast, `/colonygrow` shrink, every band's building count + themes, five lava tiers, panel text, harvester on the surface, console clean
+- [x] GC-13 Fixed from Play: god view lost after warps; capacity attribute lag; NaN population; buildings up to 1.6 / 3 studs
+- [ ] GC-14 (H) Owner: confirm contract v2.17 (radius 50, home = Creator Station, `Settlement_Request` → AUTOMATIC, `profile.colony.population`)
+- [ ] GC-15 Visual review by eye: the screen capture returned no 3D this session (HUD only, Edit and Play). Look at the station, the god view, the colony at each stage (`/population 11 … 20001`) and lava at Temperature 30 / 50 / 70 / 95, and tune CreatorStationBuilder / ColonyBuilder / LavaBuilder art
+- [ ] GC-16 Phase 2: comet launcher replacing the harvester (the harvester still works on the 50-stud planet; its 230-stud lane is unchanged), `Comet.spec`, raid / economy rewiring
+- [ ] GC-17 The shrink toast and `growthText` "Held at …" were seen only indirectly (the stage dropped City → Town; the toast had faded by the time it was read)
+- [ ] GC-18 Real cross-session persistence of `profile.colony.population` untested (mock store lasts one Play session)
+- [ ] GC-19 At 1-stud scale a Metropolis tower is a thin needle (authored ~60 studs tall, scaled ×0.03). Consider wider, lower authored shapes for the tall looks
+- [ ] GC-20 Walking at normal size, the character is about 5× taller than a building and can stand among the colony; buildings have collision. Decide whether colony parts should be non-colliding
+

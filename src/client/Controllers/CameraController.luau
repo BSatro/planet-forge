@@ -9,11 +9,19 @@
 -- Modes: "follow" (default) and "orbit" (planet overview; toggle with O / ButtonY / debug panel).
 -- Showcase (v1.7): setShowcase(center, radius) runs a cinematic orbit around any world point (Planet Showcase);
 -- clearShowcase() returns to follow. The character is untouched.
+-- God view (God-Creator view, 2026-12-12): "god" mode looks DOWN at the player's own planet from around their
+-- Creator Station: orbit the planet centre (right-drag / touch drag / right stick), zoom 120-420 studs (wheel /
+-- pinch). Entered automatically on arriving on the own Creator Station, left automatically when walking off it;
+-- V / ButtonR3 toggles god <-> follow while on the station. WASD then moves the character relative to the view.
 
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ContextActionService = game:GetService("ContextActionService")
 local Workspace = game:GetService("Workspace")
+
+local WorldLayout = require(ReplicatedStorage:WaitForChild("PF_Shared"):WaitForChild("Config"):WaitForChild("WorldLayout"))
 
 local CameraController = {}
 
@@ -32,6 +40,12 @@ local CONFIG = {
 	FocusHeight = 1.8,
 	OrbitDistanceFactor = 3.4, -- x planet radius
 	OrbitAutoSpin = 0.08, -- rad/s
+	GodDistance = 230, -- god view: studs from the planet centre (default)
+	GodMinDistance = 120,
+	GodMaxDistance = 420,
+	GodPitch = math.rad(-58),
+	GodMinPitch = math.rad(-85),
+	GodMaxPitch = math.rad(-12),
 	-- Planet Physics 3.0 game feel (follow mode only; both off with reduced motion)
 	SprintFovAdd = 4, -- degrees added while sprinting, eased in/out
 	LandDipMax = 0.45, -- studs the camera dips on the hardest landing
@@ -44,7 +58,9 @@ local camera: Camera = Workspace.CurrentCamera
 local ref = CFrame.identity
 local yaw, pitch = 0, math.rad(-20)
 local distance = CONFIG.DefaultDistance
-local mode: "follow" | "orbit" = "follow"
+local mode: "follow" | "orbit" | "god" = "follow"
+local godYaw, godPitch, godDistance = 0, math.rad(-58), 230
+local onStation = false -- character currently on its own Creator Station (gravity field creator_<own slot>)
 local orbitYaw, orbitPitch = 0, math.rad(-25)
 local gamepadLook = Vector2.zero
 local lastInputAt = 0
@@ -99,6 +115,9 @@ local function rotate(dx: number, dy: number)
 	if mode == "orbit" then
 		orbitYaw -= dx
 		orbitPitch = math.clamp(orbitPitch - dy, math.rad(-85), math.rad(85))
+	elseif mode == "god" then
+		godYaw -= dx
+		godPitch = math.clamp(godPitch - dy, CONFIG.GodMinPitch, CONFIG.GodMaxPitch)
 	else
 		yaw -= dx
 		pitch = math.clamp(pitch - dy, CONFIG.MinPitch, CONFIG.MaxPitch)
@@ -107,14 +126,46 @@ end
 
 -- Yaw-only frame used for movement input (independent of camera mode/pitch).
 function CameraController.getMoveBasis(): CFrame
+	if mode == "god" then
+		return CFrame.Angles(0, godYaw, 0) -- the Creator Station has flat gravity
+	end
 	return ref * CFrame.Angles(0, yaw, 0)
+end
+
+local snapBehindInternal: () -> () -- defined below, next to snapBehind
+
+local function ownSlot(): number?
+	local s = Players.LocalPlayer and Players.LocalPlayer:GetAttribute("PF_Slot")
+	return if type(s) == "number" and WorldLayout.isValidSlot(s) then s else nil
+end
+
+-- God view on / off (only while on the own Creator Station; off returns behind the character).
+function CameraController.setGod(on: boolean)
+	if on and ownSlot() then
+		if mode ~= "god" then
+			local slot = ownSlot() :: number
+			local c = WorldLayout.getSlotCenter(slot)
+			local st = WorldLayout.STATION_CENTER
+			-- start looking at the planet from the THE FORGE side: the station's pads are in view
+			godYaw = math.atan2(st.X - c.X, st.Z - c.Z)
+			godPitch, godDistance = CONFIG.GodPitch, CONFIG.GodDistance
+		end
+		mode = "god"
+	elseif mode == "god" then
+		mode = "follow"
+		snapBehindInternal()
+	end
+end
+
+function CameraController.isGod(): boolean
+	return mode == "god"
 end
 
 function CameraController.getMode(): string
 	return mode
 end
 
-function CameraController.setMode(m: "follow" | "orbit")
+function CameraController.setMode(m: "follow" | "orbit" | "god")
 	if m == "orbit" and mode ~= "orbit" then
 		orbitYaw, orbitPitch = yaw, math.rad(-25)
 	end
@@ -123,7 +174,7 @@ end
 
 -- Instantly re-frames the camera behind the character in its CURRENT gravity frame. Used after a
 -- teleport (called while the warp overlay is still opaque) so the camera never swings or flips.
-function CameraController.snapBehind()
+snapBehindInternal = function()
 	local root = gravity and gravity.getRoot()
 	if not root then
 		return
@@ -136,6 +187,13 @@ function CameraController.snapBehind()
 	pitch = math.rad(-20)
 	mode = "follow"
 	initialised = true
+end
+
+function CameraController.snapBehind()
+	snapBehindInternal()
+	-- a teleport just happened: re-detect the own Creator Station next frame, so a warp that lands there
+	-- (MY PLANET, the pole pad, a respawn) re-enters the god view instead of staying behind the character
+	onStation = false
 end
 
 function CameraController.toggleOrbit()
@@ -224,6 +282,24 @@ local function update(dt: number)
 		rotate(gamepadLook.X * CONFIG.GamepadSpeed * dt, -gamepadLook.Y * CONFIG.GamepadSpeed * dt)
 	end
 
+	-- God view: follow the own Creator Station (auto on arrival, auto off when leaving it)
+	local slot = ownSlot()
+	local here = slot ~= nil and gravity.getDebug().field == "creator_" .. slot
+	if here ~= onStation then
+		onStation = here
+		CameraController.setGod(here)
+	end
+	if mode == "god" and slot then
+		local center = WorldLayout.getSlotCenter(slot)
+		if os.clock() - lastInputAt > 4 and not reducedMotion() then
+			godYaw += 0.025 * dt -- a slow drift while idle: the world turns below
+		end
+		local rot = CFrame.Angles(0, godYaw, 0) * CFrame.Angles(godPitch, 0, 0)
+		local pos = center + rot:VectorToWorldSpace(Vector3.new(0, 0, godDistance))
+		camera.CFrame = CFrame.lookAt(pos, center, Vector3.yAxis)
+		camera.Focus = CFrame.new(center)
+		return
+	end
 	local camUp = ref.UpVector
 	if mode == "orbit" then
 		local dbg = gravity.getDebug()
@@ -317,6 +393,8 @@ function CameraController.init(gravityController: any)
 			local sc = showcase
 			if sc then
 				sc.zoom = math.clamp(sc.zoom - input.Position.Z * 0.08, 0.7, 1.6)
+			elseif mode == "god" then
+				godDistance = math.clamp(godDistance - input.Position.Z * 18, CONFIG.GodMinDistance, CONFIG.GodMaxDistance)
 			else
 				distance = math.clamp(distance - input.Position.Z * 2, CONFIG.MinDistance, CONFIG.MaxDistance)
 			end
@@ -337,6 +415,10 @@ function CameraController.init(gravityController: any)
 			return
 		end
 		local s = math.clamp(scale, 0.5, 2)
+		if mode == "god" then
+			godDistance = math.clamp(godDistance / (1 + (s - 1) * 0.08), CONFIG.GodMinDistance, CONFIG.GodMaxDistance)
+			return
+		end
 		distance = math.clamp(distance / (1 + (s - 1) * 0.08), CONFIG.MinDistance, CONFIG.MaxDistance)
 	end)
 	ContextActionService:BindAction("PF_ToggleOrbit", function(_, state)
@@ -345,6 +427,13 @@ function CameraController.init(gravityController: any)
 		end
 		return Enum.ContextActionResult.Sink
 	end, false, Enum.KeyCode.O, Enum.KeyCode.ButtonY)
+	ContextActionService:BindAction("PF_ToggleGod", function(_, state)
+		if state == Enum.UserInputState.Begin and onStation then
+			CameraController.setGod(mode ~= "god")
+			return Enum.ContextActionResult.Sink
+		end
+		return Enum.ContextActionResult.Pass
+	end, false, Enum.KeyCode.V, Enum.KeyCode.ButtonR3)
 	RunService:BindToRenderStep("PF_Camera", Enum.RenderPriority.Camera.Value + 1, update)
 end
 

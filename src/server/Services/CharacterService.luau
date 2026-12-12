@@ -3,6 +3,9 @@
 --   * owns spawning (Players.CharacterAutoLoads = false). Planet-first (2026-11-27): every (re)spawn lands on the
 --     player's OWN planet (PlanetSlotService slot, SpawnPoint = SpawnLocation used as Player.RespawnLocation);
 --     THE FORGE hub is only the fallback for a player without a slot. Deterministic: slot -> getPlanetSpawn(slot).
+--     God-Creator view (2026-12-12): home is now the owner's CREATOR STATION above their planet (target "creator",
+--     WorldLayout.getCreatorSpawn; SpawnLocation PF_CreatorStation.Slot_n.CreatorSpawn). Its pads lead down to the
+--     planet surface (target = slot) and to THE FORGE; the planet's pole pad leads back up to the Creator Station.
 --   * respawn after death (any cause) exactly once per character
 --   * recovery: characters in deep space (no gravity field) for RECOVER_AFTER seconds, NaN positions,
 --     or below the safety floor are moved back to their spawn target (= the world they are in: the last warp
@@ -34,7 +37,9 @@ local REQUEST_COOLDOWN = 1
 local WARP_OUT_TIME = 0.35 -- client fades out during this window, then the character is moved once
 local HOME_SLOT_WAIT = 5 -- first spawn waits this long for the slot ProfileService assigns on join (normally 1-2 frames)
 
-type SpawnTarget = "station" | number
+-- "station" = THE FORGE hub, "creator" = the player's OWN Creator Station (falls back to the hub without a slot),
+-- number = that slot's planet surface
+type SpawnTarget = "station" | "creator" | number
 
 type PlayerState = {
 	spawnTarget: SpawnTarget,
@@ -50,6 +55,7 @@ local fields = GravityFields.buildDefault()
 local states: { [Player]: PlayerState } = {}
 local remotes: { [string]: RemoteEvent } = {}
 local pads: { { position: Vector3, up: Vector3, target: SpawnTarget, fromSlot: number? } } = {}
+local ownSlot: (Player) -> number? -- defined below (lazy PlanetSlotService)
 
 local function now(): number
 	return os.clock()
@@ -96,7 +102,15 @@ local function fireFx(payload: { [string]: any })
 end
 
 -- fromSlot: when returning from a planet, arrive on that planet's dock instead of the plaza spawn.
-local function targetCFrame(target: SpawnTarget, fromSlot: number?): CFrame
+-- "creator" resolves to the player's own Creator Station (hub without a slot).
+local function targetCFrame(target: SpawnTarget, fromSlot: number?, player: Player?): CFrame
+	if target == "creator" then
+		local slot = player and ownSlot(player)
+		if slot then
+			return WorldLayout.getCreatorSpawn(slot)
+		end
+		return WorldLayout.getStationSpawn()
+	end
 	if target == "station" then
 		if fromSlot and WorldLayout.isValidSlot(fromSlot) then
 			return WorldLayout.getStationArrival(fromSlot)
@@ -108,7 +122,7 @@ end
 
 -- Lazy: PlanetSlotService boots after this service (Main ORDER), so it is required on first use.
 local slotService: any = nil
-local function ownSlot(player: Player): number?
+function ownSlot(player: Player): number?
 	if not slotService then
 		local ok, mod = pcall(require, script.Parent.PlanetSlotService)
 		if not ok then
@@ -123,16 +137,24 @@ local function ownSlot(player: Player): number?
 end
 
 
--- Where a (re)spawn lands: the player's own planet; THE FORGE hub only when the player has no slot.
+-- Where a (re)spawn lands: the player's own Creator Station; THE FORGE hub only when the player has no slot.
 local function homeTarget(player: Player): SpawnTarget
-	return ownSlot(player) or "station"
+	return if ownSlot(player) then "creator" else "station"
 end
 
 -- The SpawnLocation LoadCharacter starts from for `target` (PlaceCharacter still sets the exact CFrame).
-local function spawnLocationFor(target: SpawnTarget): SpawnLocation?
+local function spawnLocationFor(target: SpawnTarget, player: Player?): SpawnLocation?
 	local world = Workspace:FindFirstChild("PF_World")
 	local sp: Instance? = nil
-	if world and target == "station" then
+	if target == "creator" then
+		local slot = player and ownSlot(player)
+		local root = Workspace:FindFirstChild("PF_CreatorStation")
+		local m = slot and root and root:FindFirstChild("Slot_" .. slot)
+		sp = m and m:FindFirstChild("CreatorSpawn")
+		if not sp then
+			return spawnLocationFor("station")
+		end
+	elseif world and target == "station" then
 		local station = world:FindFirstChild("Station")
 		local plaza = station and station:FindFirstChild("Plaza")
 		sp = plaza and plaza:FindFirstChild("PF_StationSpawn")
@@ -145,7 +167,7 @@ local function spawnLocationFor(target: SpawnTarget): SpawnLocation?
 end
 
 local function loadCharacterAt(player: Player, target: SpawnTarget)
-	local sp = spawnLocationFor(target)
+	local sp = spawnLocationFor(target, player)
 	if sp then
 		player.RespawnLocation = sp
 	end
@@ -167,7 +189,7 @@ function CharacterService:PlaceCharacter(player: Player, target: SpawnTarget, fr
 	if not char or not root then
 		return false
 	end
-	char:PivotTo(targetCFrame(target, fromSlot))
+	char:PivotTo(targetCFrame(target, fromSlot, player))
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
 	local st = states[player]
@@ -244,7 +266,7 @@ function CharacterService:IsWarping(player: Player): boolean
 end
 
 function CharacterService:WarpTo(player: Player, destination: SpawnTarget, fromSlot: number?): string
-	if destination ~= "station" and not WorldLayout.isActiveSlot(destination) then
+	if destination ~= "station" and destination ~= "creator" and not WorldLayout.isActiveSlot(destination) then
 		return "NOT_FOUND"
 	end
 	local st = states[player]
@@ -317,7 +339,7 @@ local function onCharacterAdded(player: Player, char: Model)
 	if override then
 		CharacterService:PlaceAt(player, override)
 	else
-		-- a new character always starts at home (own planet, hub fallback); later recoveries use the world it is in
+		-- a new character always starts at home (own Creator Station, hub fallback); later recoveries use the world it is in
 		st.spawnTarget = homeTarget(player)
 		CharacterService:PlaceCharacter(player, st.spawnTarget)
 	end
@@ -446,7 +468,11 @@ function CharacterService:Init()
 	end
 	for _, slot in WorldLayout.ACTIVE_SLOTS do
 		table.insert(pads, { position = WorldLayout.getStationPadPosition(slot), up = Vector3.yAxis, target = slot })
-		table.insert(pads, { position = WorldLayout.getPlanetPadPosition(slot), up = Vector3.yAxis, target = "station", fromSlot = slot })
+		-- planet pole pad: back up to the (walker's own) Creator Station (God-Creator view, 2026-12-12; was the hub)
+		table.insert(pads, { position = WorldLayout.getPlanetPadPosition(slot), up = Vector3.yAxis, target = "creator", fromSlot = slot })
+		-- Creator Station pads: down to this planet's surface, and to THE FORGE (arriving on this slot's dock)
+		table.insert(pads, { position = WorldLayout.getCreatorPadPosition(slot, "surface"), up = Vector3.yAxis, target = slot })
+		table.insert(pads, { position = WorldLayout.getCreatorPadPosition(slot, "forge"), up = Vector3.yAxis, target = "station", fromSlot = slot })
 	end
 end
 
@@ -464,6 +490,7 @@ function CharacterService:Start()
 		local dest = payload.destination
 		if dest == "home" then
 			-- QA-2026-11-21: "home" used to mean slot 1 for everyone (prototype). Resolve the player's own slot.
+			-- (Travel_Warp "home" stays the planet SURFACE; the home/hub travel button goes to the Creator Station.)
 			local own = ownSlot(player)
 			if not own then
 				reply(player, payload.requestId, false, "NO_PLANET")
@@ -527,7 +554,7 @@ function CharacterService:GetSpawnTarget(player: Player): SpawnTarget?
 	return st and st.spawnTarget
 end
 
--- Where this player's next (re)spawn lands: own planet slot, or "station" (hub) without a slot.
+-- Where this player's next (re)spawn lands: "creator" (own Creator Station), or "station" (hub) without a slot.
 function CharacterService:GetHomeTarget(player: Player): SpawnTarget
 	return homeTarget(player)
 end

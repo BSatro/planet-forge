@@ -15,6 +15,7 @@ local WorldLayout = require(Shared.Config.WorldLayout)
 local HarvestLayout = require(Shared.Harvest.HarvestLayout)
 local Profile = require(Shared.Planet.PlanetVisualProfile)
 local Density = require(Shared.Planet.FormationDensity)
+local Population = require(Shared.Config.PopulationConfig)
 
 local SettlementLayout = {}
 
@@ -156,6 +157,70 @@ function SettlementLayout.sites(slot: number, count: number, look: string, isFre
 			right = if right.Magnitude > 1e-4 then right.Unit else WorldLayout.frameFromUp(dir).RightVector
 			local cf = CFrame.fromMatrix(center + dir * R, right, dir) -- Z = right x up (right-handed)
 			table.insert(out, { dir = dir, cf = cf, index = #out + 1, landmark = #out == 0, col = cell.x, row = cell.z })
+		end
+	end
+	return out
+end
+
+---------------------------------------------------------------- growth sites (God-Creator view, 2026-12-12)
+
+-- Cells of a square spiral of `span` x `span` (integer offsets), nearest the centre first. Deterministic.
+local spiralCache: { [number]: { { x: number, z: number } } } = {}
+local function spiral(span: number): { { x: number, z: number } }
+	local cached = spiralCache[span]
+	if cached then
+		return cached
+	end
+	local h = (span - 1) / 2
+	local out = {}
+	for i = 0, span - 1 do
+		for j = 0, span - 1 do
+			table.insert(out, { x = i - h, z = j - h })
+		end
+	end
+	table.sort(out, function(a, b)
+		local da, db = a.x * a.x + a.z * a.z, b.x * b.x + b.z * b.z
+		if math.abs(da - db) > 1e-6 then
+			return da < db
+		end
+		local aa, ab = math.atan2(a.z, a.x), math.atan2(b.z, b.x)
+		if math.abs(aa - ab) > 1e-6 then
+			return aa < ab
+		end
+		return a.x < b.x
+	end)
+	spiralCache[span] = out
+	return out
+end
+
+SettlementLayout.GROWTH_SPAN = 25 -- 25 x 25 cells: room for MAX_BUILDINGS (200) after skipped cells
+
+-- Sites for a colony that GROWS (PopulationConfig): `count` buildings on a fixed spiral of PopulationConfig.CELL
+-- spacing around the colony centre. The list for n is always a prefix of the list for n + 1 (same slot / isFree),
+-- so new buildings are added without moving the old ones. Same clearance rules as sites(); isFree(dir) skips rocks.
+function SettlementLayout.growthSites(slot: number, count: number, isFree: ((Vector3) -> boolean)?, spawnPos: Vector3?): { Site }
+	local R = WorldLayout.PLANET_RADIUS
+	local center = WorldLayout.getSlotCenter(slot)
+	local cL = SettlementLayout.centerLocalDir()
+	local eL = Vector3.new(0, 0, 1)
+	local nL = eL:Cross(cL).Unit
+	local c = SettlementLayout.toWorldDir(slot, cL)
+	local e = SettlementLayout.toWorldDir(slot, eL)
+	local nn = SettlementLayout.toWorldDir(slot, nL)
+	local blocked = SettlementLayout.blockedZones(slot, spawnPos)
+	local cell = Population.CELL
+	local ang = SettlementLayout.footprintAng(cell * 0.35)
+	local out: { Site } = {}
+	for _, cc in spiral(SettlementLayout.GROWTH_SPAN) do
+		if #out >= count then
+			break
+		end
+		local dir = (c * R + e * (cc.x * cell) + nn * (cc.z * cell)).Unit
+		if SettlementLayout.clearance(dir, ang, blocked) >= 0 and (isFree == nil or isFree(dir)) then
+			local right = e - dir * e:Dot(dir)
+			right = if right.Magnitude > 1e-4 then right.Unit else WorldLayout.frameFromUp(dir).RightVector
+			local cf = CFrame.fromMatrix(center + dir * R, right, dir)
+			table.insert(out, { dir = dir, cf = cf, index = #out + 1, landmark = #out == 0, col = cc.x, row = cc.z })
 		end
 	end
 	return out

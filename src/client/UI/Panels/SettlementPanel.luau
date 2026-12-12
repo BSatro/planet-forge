@@ -7,6 +7,10 @@
 --   * Card: the stage and population ("VILLAGE", "pop. 60"), the colony's HP and protection status (the shield chip's
 --     wording, ProtectionPanel.describe), what it produces per second, and the next stage: progress bar, DNA
 --     requirements and cost (missing ones in red), and "Advance to <stage>" (disabled with a reason tooltip).
+--   * God-Creator view (2026-12-12): the stage follows the POPULATION, so the card shows the live population, its
+--     growth and what the DNA allows (PF_ColonyPopulation / Capacity / Growth attributes) instead of the Advance
+--     button; the next stage shows "at N people" and the DNA it needs. (The advance path below is kept for
+--     PopulationConfig.AUTOMATIC = false.)
 --   * Advance -> Settlement_Request { action = "advance" }; OK -> Transformation sound + toast; refusal -> toast
 --     (SettlementView.message). The server decides (SettlementService); SettlementView mirrors SettlementRules.
 --   * Data: the stage / HP from player attributes (PF_ColonyStage, PF_ColonyHp, PF_ColonyMaxHp), DNA / Credits /
@@ -80,6 +84,10 @@ local function currentView(): any
 		credits = snap and snap.currencies and snap.currencies.Credits or 0,
 		materials = snap and snap.materials or {},
 		pending = pending,
+		-- God-Creator view (2026-12-12): the population drives the stage (SettlementService attributes)
+		population = player:GetAttribute("PF_ColonyPopulation"),
+		capacity = player:GetAttribute("PF_ColonyCapacity"),
+		growth = player:GetAttribute("PF_ColonyGrowth"),
 	})
 end
 
@@ -294,8 +302,8 @@ local function render(v: any, prot: any)
 	ui.progress.Visible = n ~= nil
 	ui.nextProd.Visible = n ~= nil and not compact
 	ui.reqs.Visible = n ~= nil and #n.requirements > 0
-	ui.cost.Visible = n ~= nil
-	ui.advance.Instance.Visible = n ~= nil
+	ui.cost.Visible = n ~= nil or v.automatic == true
+	ui.advance.Instance.Visible = n ~= nil and not v.automatic
 	ui.maxed.Visible = n == nil
 	if n then
 		ui.nextTitle.Text = string.format("%s  ·  %s", n.title, n.popText)
@@ -306,8 +314,10 @@ local function render(v: any, prot: any)
 		for _, r in n.requirements do
 			table.insert(reqs, paint(string.format("%s %d/%d", r.label, math.floor(r.have), r.need), r.ok))
 		end
-		ui.reqs.Text = "Planet DNA  " .. table.concat(reqs, "  ·  ")
-		if n.free then
+		ui.reqs.Text = (if v.automatic then "Needs DNA  " else "Planet DNA  ") .. table.concat(reqs, "  ·  ")
+		if v.automatic then
+			ui.cost.Text = paint(v.growthText, not (n.capped == true))
+		elseif n.free then
 			ui.cost.Text = "Costs  nothing"
 		else
 			local parts = {}
@@ -321,6 +331,9 @@ local function render(v: any, prot: any)
 		ui.advance:setBusy(pending)
 	else
 		ui.maxed.Text = string.format("%s is the highest stage.", v.name)
+		if v.automatic then
+			ui.cost.Text = paint(v.growthText, true)
+		end
 	end
 end
 
@@ -354,6 +367,8 @@ local function refresh()
 		if n then n.progressText else "-",
 		if n then tostring(#n.requirements) else "-",
 		tostring(compact),
+		v.popText,
+		tostring(v.growthText),
 	}, "|")
 	if n then
 		for _, r in n.requirements do
@@ -546,7 +561,25 @@ function SettlementPanel.init(_deps: any?)
 		lastKey = ""
 		refresh()
 	end)
-	for _, a in { Config.ATTR.STAGE, Config.ATTR.HP, Config.ATTR.MAX_HP } do
+	-- automatic stage changes (population, God-Creator view): a toast + sound, whether or not the card is open
+	local lastStage = player:GetAttribute(Config.ATTR.STAGE)
+	player:GetAttributeChangedSignal(Config.ATTR.STAGE):Connect(function()
+		local now = player:GetAttribute(Config.ATTR.STAGE)
+		local a0, a1 = Config.getStageIndex(tostring(lastStage)), Config.getStageIndex(tostring(now))
+		lastStage = now
+		if a0 and a1 and a1 ~= a0 and not pending then
+			local def = Config.get(now)
+			local name = if def then def.displayName else tostring(now)
+			local pop = View.formatInt(tonumber(player:GetAttribute("PF_ColonyPopulation")) or 0)
+			if a1 > a0 then
+				UIRoot.sfx("Transformation", 0.5)
+				UIRoot.toast(string.format("Your colony grew into a %s! (pop. %s)", name, pop), "success", "planet")
+			else
+				UIRoot.toast(string.format("Your colony shrank to a %s (pop. %s)", name, pop), "warn", "warning")
+			end
+		end
+	end)
+	for _, a in { Config.ATTR.STAGE, Config.ATTR.HP, Config.ATTR.MAX_HP, "PF_ColonyPopulation", "PF_ColonyCapacity", "PF_ColonyGrowth" } do
 		player:GetAttributeChangedSignal(a):Connect(refresh)
 	end
 	local acc = 0

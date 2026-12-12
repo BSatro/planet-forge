@@ -2,6 +2,69 @@
 
 Format: newest first. ADR = Architecture Decision Record (Accepted / Proposed / Pending-human).
 
+## 2026-12-12 (evening) — God-Creator View & Colony Growth, phase 1
+### Where and safety
+- Studio place (Team Create). Every pushed edit was hash-guarded against its Studio base. Final drift check: 218 scripts in Studio = repo working copy, 0 differences. Saved as **version 271**. **Nothing was published.**
+- Scope agreed with the owner before starting: **phase 1** = Creator Station + spawn + orbital camera + tiny planet with population, automatic buildings and lava. **Phase 2** (not built) = comet launcher replacing the harvester, `Comet.spec`, raid / economy rewiring. Owner's choices: one station per slot; population drives the stage (automatic, no cost, no Advance button); the surface keeps walking at normal size.
+- New: `PopulationConfig`, `LavaConfig` (shared), `CreatorStationBuilder`, `LavaBuilder`, `LavaService` (server), `Population.spec`, `Lava.spec`.
+- Changed: WorldLayout, GravityFields, FormationDensity, EvolutionClient, SettlementLayout, SettlementStageConfig, SettlementRules, SettlementView, DevChatCommands (shared); CharacterService, WorldService, PlanetDataService, TravelService, PlanetVisualPublisher, SettlementService, ColonyBuilder, DevCommandService, Main (server); CameraController, SettlementPanel, TravelButtonsPanel (client); Settlement / Travel / DevChat / Harvest / PlanetScale specs.
+- Built alongside, nothing deleted: the harvester, Flight, ProtectionService, EconomyService, PlanetSlotService and the TravelButtons keep working; `Travel_Warp`, `Travel_Transition`, `Character_Recover`, `Action_Result`, `Fx_Play` and `Dev_Command` are unchanged. No new remote.
+
+### Decision: the Creator Station is home
+- Each slot has a small orbital deck 210 studs above its planet's centre, with a flat (uniform) gravity box. Joining, respawning and MY PLANET land there; its pads go down to the surface or across to THE FORGE, and the planet's pole pad comes back up. `Travel_Warp "home"` still means the surface, so older callers are unaffected.
+- The god camera comes on by itself on your own station (detected from the character's gravity field) and goes off when you leave it. V / R3 switches to the normal camera while on the deck.
+
+### Decision: population drives the stage
+- The colony's stage is the band its population is in (0-10 … 20001+, from the brief). The population grows logistically while the owner is online, towards a capacity. The stage ladder's existing `minDna` decides which band is reachable, and Life + Water fill it. Province takes about 9 minutes online at full DNA (tuning comment; the spec pins it between 2 and 20 minutes).
+- Above capacity (DNA lowered) the colony shrinks slowly and can drop a stage; HP is kept on automatic changes. A raid sets the population to the top of the band below.
+- The paid Advance is retired but the contract is kept: `Settlement_Request` / `:Advance` answer `AUTOMATIC` with the population picture. `PopulationConfig.AUTOMATIC = false` would bring the old path back.
+- Dev `SetStage` / `/colonystage` puts the population at the band's low end and **holds** it (otherwise low DNA would pull it straight back); `/colonygrow` releases it.
+
+### Decision: scale
+- Planet radius 160 → **50** (brief: 40–60, max 80). Formation art is scaled by R/160 so nothing outgrows the planet. The colony sits 42° from the pole (was 30°) to stay clear of the pad on the smaller sphere.
+- Buildings: one per √population (max 200) on a prefix-stable spiral 1.15 studs apart, so a growing colony only adds buildings at its edge. Every building, the landmark included, is **at most 1 stud** (brief). Play first measured up to 1.6 / 3 studs; I lowered the caps to 1.0 and added 3 % headroom for Roblox's minimum part size. About 40 % are DNA theme structures (water, life, energy, heat) weighted by the planet's DNA.
+- Lava follows Temperature in the brief's five tiers and is rebuilt when Temperature crosses a 5-point bucket. It is decoration only in phase 1 (anchored, no collision, no damage).
+
+### Found in Play and fixed
+- After any warp the god camera stayed off on arrival: `snapBehind()` (called after every warp) forced follow mode after the arrival had already been detected. It now re-arms the station detection; the V toggle uses an internal snap that doesn't.
+- The capacity attribute lagged up to ~8 s behind a DNA change (it only refreshed when the whole-number population changed). It now also republishes when the capacity changes.
+- `PopulationConfig.step` let a NaN population through (corrupt save); guarded.
+- Buildings over 1 stud (see Scale).
+
+### Verification
+- Unit: `Population.spec` 6 tests, `Lava.spec` 4; full suite **29 specs, 270/270**; require sweep **106/106**; client compile **81/81**. Updated for the new radius / home: Harvest (the base-to-spawn clearance is now 12 studs = base disk + margin, was 20), PlanetScale (R = 50), Travel (home → "creator"), Settlement (growth sites, AUTOMATIC, raid population), DevChat (new replies).
+- Play, one player, real UI clicks and chat:
+  - Spawn on the own station with the god camera on (230 studs, 58° down). V → follow, V → god.
+  - SurfacePad → surface; pole pad → station; ForgePad → THE FORGE; MY PLANET → station, god view back on.
+  - Population: full DNA → capacity 50,000 and growth. `/population 1200` → City + toast "Your colony grew into a City! (pop. 1,200)". `/colonygrow` with a DNA capacity of 2 → shrinking −11/s, City → Town by itself. Panel shows "Shrinking … · DNA allows only 2", "Needs DNA …", no Advance button.
+  - Every stage band via the hook: 3 / 7 / 14 / 32 / 71 / 141 buildings with all four themes.
+  - Lava at Temperature 10 / 30 / 50 / 70 / 95: none / cracks / pools 66 parts / cones 112 / massive 238; `/lava` replies.
+  - Harvester foundation sits on the 50-stud surface.
+  - Console: no new errors (only the known `203785492` and `81504106` asset lines).
+- **Not verified by eye:** the screen capture showed only the HUD (no 3D) in both Play and Edit this time, so the station, planet, colony and lava were checked by geometry and counts, not visually. See TASKS GC-15.
+
+### Rollback
+- Revert to **version 267** (Dev Command Chat, the last save before this work). The brief says version 264, but that would also drop the developer chat commands (v267). Versions 268–270 were not saved by me and may hold part of this change.
+
+## 2026-12-12 — Dev Command Chat Integration
+### Where and safety
+- Studio place (Team Create). Drift check first: all 208 scripts matched the repo; after the work 211 matched. Saved as **version 267**. **Nothing was published.**
+- New: `DevChatCommands` (pure, `PF_Shared.Dev`: chat line → `Dev_Command` payload, reply → chat line, help text), `DevChatController` (`PF_Client.Controllers`), `DevChat.spec`.
+- Changed: `Main.client` (one isolated init block), `DevCommandService` (additive: creates the chat commands when enabled). The `Dev_Command` remote, its payload, handler and the server commands are unchanged.
+
+### Commands
+- `/colonystage <0-6 | name>`, `/colony`, `/colonyadvance`, `/colonydamage <amount> [env]`, `/warzone [slot] <on | off>`, `/protection <clear | seconds>`, `/dna <param> <value>`, `/help`. Each becomes one `Dev_Command { command, args }`; the reply ("Colony set to Village (stage 2, pop. 60)", "ERROR: NOT_AUTHORIZED — …") appears as a system message in the player's own chat.
+- A stage number is the stage NUMBER 0–6 (2 = Village, as in the stage table); names ignore case and spaces ("lone survivor"). DNA params ignore case (`ce` = CosmicEnergy). Bad input is answered locally with the usage line and sends nothing.
+
+### Decision: the chat commands are created on the server
+- First version created the `TextChatCommand`s on the client. Play showed that the typed lines were still sent to the server and delivered to the public channel, so other players would see every "/colony". Commands created on the server are swallowed instead, and the client's `Triggered` still fires (checked with a probe). So `DevCommandService:Start` creates `TextChatService.PF_DevChatCommands` — only when developer commands are enabled (Studio or a listed test universe, never production) — and disables Roblox's own `/help` there so `/help` lists the developer commands. The client controller only connects `Triggered` and does nothing when the folder is absent.
+- In a live test experience a non-developer's "/colony" is swallowed too and answered "ERROR: NOT_AUTHORIZED".
+
+### Verification
+- Unit: `DevChat.spec` 4 tests; full suite 27 specs **260/260**; require sweep **101/101**; client compile 81/81.
+- Play, typed in the real chat: `/colonystage 2` → Village (server stage Village, 9 buildings), `/colony`, `/warzone 1 on` (slot attribute WarZone = true), `/protection clear` (chip VULNERABLE), `/dna Water 25`, `/colonydamage 30 env` (HP 70/100), `/help`, `/colonystage 9` → local error. The server channel delivered none of the command lines; ordinary chat ("hello crew") still delivered. Console: no script errors.
+- The chat window itself is Roblox CoreGui, which the screen capture does not include; the replies were checked through the RBXSystem channel's `MessageReceived`.
+
 ## 2026-12-09 — Settlement Progression System (replaces structures + Build menu)
 ### Where and safety
 - Studio place (Team Create). Every pushed edit was hash-guarded against its Studio base; the final drift check found 208 scripts in Studio identical to the repo. Saved as **version 264**. **Nothing was published.**

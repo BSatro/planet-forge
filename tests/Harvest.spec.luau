@@ -49,7 +49,8 @@ return function(ctx: any)
 			expect(math.abs((L.base.Position - center).Magnitude - WorldLayout.PLANET_RADIUS) < 0.01).toBe(true)
 			expect((L.base.UpVector - (L.base.Position - center).Unit).Magnitude < 1e-4).toBe(true)
 			expect((L.console - WorldLayout.getPlanetPadPosition(slot)).Magnitude > 7).toBe(true)
-			expect((L.base.Position - WorldLayout.getPlanetSpawn(slot).Position).Magnitude > 20).toBe(true)
+			-- 50-stud planet (God-Creator view 2026-12-12): the 16-stud base disk (radius ~8.4) plus clearance
+			expect((L.base.Position - WorldLayout.getPlanetSpawn(slot).Position).Magnitude > 12).toBe(true)
 			-- the whole lane is above the planet surface
 			for _, corner in { Vector3.new(-Z.HALF_WIDTH, Z.MIN_HEIGHT, Z.MIN_DEPTH), Vector3.new(Z.HALF_WIDTH, Z.MIN_HEIGHT, Z.MAX_DEPTH) } do
 				expect((L.toWorld(corner) - center).Magnitude > WorldLayout.PLANET_RADIUS + 20).toBe(true)

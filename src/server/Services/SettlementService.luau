@@ -21,6 +21,13 @@
 --              rebuilt when the stage changes. The planet's public visual tag goes through PlanetVisualPublisher.
 --   * PERSIST  profile.colony (additive, ProfileSchema reconcile, no schema bump). A retired profile.structures
 --              section is refunded once (SettlementRules.legacyRefund, reason ColonyRefund) and removed.
+-- God-Creator view (2026-12-12): the stage now FOLLOWS THE POPULATION (PopulationConfig). Every TICK the population
+--   grows (owner online) towards the capacity the planet's DNA allows; crossing a band threshold changes the stage
+--   automatically (StageChanged reason "population"); no Advance button, no cost (:Advance answers AUTOMATIC). The
+--   surface grows with it: one tiny building per sqrt(population) on a fixed spiral (SettlementLayout.growthSites),
+--   added / removed as people come and go, rebuilt only when the stage's look changes; a share are DNA theme
+--   structures (PopulationConfig.themeFor). A fallen colony loses one stage of people (PopulationConfig.afterRaid).
+--   profile.colony.population persists; player attributes PF_ColonyPopulation, PF_ColonyCapacity, PF_ColonyGrowth.
 -- Instances: Workspace.PF_Colonies.Slot_n (Folder, attribute WarZone) .Colony_<userId> (Model, tag "Colony",
 --   attributes OwnerUserId, Slot, Stage, HP, MaxHP). Player attributes PF_ColonyStage, PF_ColonyHp, PF_ColonyMaxHp.
 --   Planet slot model attributes PF_SettlementStage / PF_SettlementTag / PF_SettlementPopulation (publisher).
@@ -50,6 +57,7 @@ local WorldLayout = require(Shared.Config.WorldLayout)
 local Config = require(Shared.Config.SettlementStageConfig)
 local Rules = require(Shared.Settlement.SettlementRules)
 local Layout = require(Shared.Settlement.SettlementLayout)
+local Population = require(Shared.Config.PopulationConfig)
 local ColonyBuilder = require(script.Parent.Parent.World.ColonyBuilder)
 local RemoteGuard = require(script.Parent.Parent.Net.RemoteGuard)
 local ProfileService = require(script.Parent.ProfileService)
@@ -62,7 +70,9 @@ SettlementService.StageChanged = Signal.new()
 SettlementService.ColonyDamaged = Signal.new()
 SettlementService.ColonyDestroyed = Signal.new()
 
-type Live = { slot: number, model: Model?, look: string?, regen: number, lastDeposit: number }
+type Live = { slot: number, model: Model?, look: string?, regen: number, lastDeposit: number, count: number, hold: boolean, themes: { string } }
+
+local ATTR_POP, ATTR_CAP, ATTR_GROWTH = "PF_ColonyPopulation", "PF_ColonyCapacity", "PF_ColonyGrowth"
 
 local live: { [Player]: Live } = {}
 local warZones: { [number]: boolean } = {}
@@ -136,10 +146,15 @@ local function labelInfo(player: Player, c: any): any
 	return {
 		ownerName = player.DisplayName,
 		stageName = if def then def.displayName else tostring(c.stage),
-		population = Rules.populationForStage(c.stage),
+		population = math.floor(c.population or Rules.populationForStage(c.stage)),
 		hp = c.hp,
 		maxHp = c.maxHp,
 	}
+end
+
+local function dnaOf(player: Player): any
+	local d = ProfileService:GetData(player)
+	return d and d.planet and d.planet.dna or {}
 end
 
 -- Attributes (owner HUD, colony model) + the planet's public settlement tag.
@@ -152,6 +167,11 @@ local function publish(player: Player)
 	player:SetAttribute(Config.ATTR.STAGE, c.stage)
 	player:SetAttribute(Config.ATTR.HP, math.floor(c.hp))
 	player:SetAttribute(Config.ATTR.MAX_HP, math.floor(c.maxHp))
+	local dna = dnaOf(player)
+	local cap = Population.capacity(dna)
+	player:SetAttribute(ATTR_POP, math.floor(c.population or 1))
+	player:SetAttribute(ATTR_CAP, cap)
+	player:SetAttribute(ATTR_GROWTH, if L and L.hold then 0 else math.floor(Population.growthPerSecond(c.population or 1, cap, dna) * 100 + 0.5) / 100)
 	if L and L.model then
 		L.model:SetAttribute("Stage", c.stage)
 		L.model:SetAttribute("HP", math.floor(c.hp))
@@ -159,7 +179,7 @@ local function publish(player: Player)
 		ColonyBuilder.updateLabel(L.model, labelInfo(player, c))
 	end
 	if L then
-		PlanetVisualPublisher:PublishSettlement(L.slot, c.stage)
+		PlanetVisualPublisher:PublishSettlement(L.slot, c.stage, math.floor(c.population or 1))
 	end
 end
 
@@ -175,11 +195,16 @@ local function rebuild(player: Player)
 		L.model = nil
 	end
 	local look = Rules.visualTagForStage(c.stage)
-	local lay = Config.LAYOUT[look] or Config.LAYOUT.barren
-	local sites = Layout.sites(L.slot, Rules.maxStructuresForStage(c.stage), look, isFreeFn(L.slot, lay.footprint))
+	local want = Population.buildingCount(c.population or 1)
+	local sites = Layout.growthSites(L.slot, want, isFreeFn(L.slot, Population.CELL * 0.4))
 	local info = labelInfo(player, c)
 	info.seed = player.UserId % 100000
-	local m = ColonyBuilder.build(look, sites, info)
+	local dna = dnaOf(player)
+	L.themes = {}
+	for i = 1, #sites do
+		L.themes[i] = Population.themeFor(dna, info.seed, i)
+	end
+	local m = ColonyBuilder.build(look, sites, info, L.themes)
 	m.Name = "Colony_" .. player.UserId
 	m:SetAttribute("OwnerUserId", player.UserId)
 	m:SetAttribute("Slot", L.slot)
@@ -189,9 +214,38 @@ local function rebuild(player: Player)
 	m.Parent = slotFolder(L.slot)
 	L.model = m
 	L.look = look
-	if #sites < Rules.maxStructuresForStage(c.stage) then
-		warn(string.format("[PF][Settlement] %s: only %d of %d buildings fit on slot %d", player.Name, #sites, Rules.maxStructuresForStage(c.stage), L.slot))
+	L.count = #sites
+	if #sites < want then
+		warn(string.format("[PF][Settlement] %s: only %d of %d buildings fit on slot %d", player.Name, #sites, want, L.slot))
 	end
+end
+
+-- Population changed inside the same look: add / remove buildings at the end of the spiral (old ones never move).
+local function grow(player: Player)
+	local L = live[player]
+	local c = colonyOf(player)
+	if not L or not c or not L.model then
+		return
+	end
+	local want = Population.buildingCount(c.population or 1)
+	if want == L.count then
+		return
+	end
+	if want < L.count then
+		ColonyBuilder.removeAbove(L.model, want)
+		L.count = want
+	else
+		local sites = Layout.growthSites(L.slot, want, isFreeFn(L.slot, Population.CELL * 0.4))
+		local info = labelInfo(player, c)
+		info.seed = player.UserId % 100000
+		local dna = dnaOf(player)
+		for i = L.count + 1, #sites do
+			L.themes[i] = Population.themeFor(dna, info.seed, i)
+		end
+		ColonyBuilder.addBuildings(L.model, L.look or "barren", sites, L.count + 1, L.themes, info)
+		L.count = #sites
+	end
+	L.model:SetAttribute("Buildings", L.count)
 end
 
 local function despawn(player: Player)
@@ -207,8 +261,9 @@ local function despawn(player: Player)
 end
 
 local function spawnOn(player: Player, slot: number)
+	local held = live[player] ~= nil and (live[player] :: Live).hold
 	despawn(player)
-	live[player] = { slot = slot, model = nil, look = nil, regen = 0, lastDeposit = os.clock() }
+	live[player] = { slot = slot, model = nil, look = nil, regen = 0, lastDeposit = os.clock(), count = 0, hold = held, themes = {} }
 	rebuild(player)
 	publish(player)
 end
@@ -253,10 +308,22 @@ local function deposit(player: Player)
 	end
 end
 
+local onPopulation: (Player, any, Live) -> () = function() end -- set below (needs changeStage)
+
 local function tick(dt: number)
 	for player, L in live do
 		local c = colonyOf(player)
 		if c and Config.get(c.stage) then
+			local popBefore = math.floor(c.population or 1)
+			if not L.hold then
+				local dna = dnaOf(player)
+				c.population = Population.step(c.population or 1, Population.capacity(dna), dna, dt)
+			end
+			onPopulation(player, c, L)
+			-- republish when the head count changes, or the DNA changed what the planet allows (capacity shown at once)
+			if math.floor(c.population or 1) ~= popBefore or player:GetAttribute(ATTR_CAP) ~= Population.capacity(dnaOf(player)) then
+				publish(player)
+			end
 			Rules.accrue(c, Rules.productionForStage(c.stage), dt)
 			local before = c.hp
 			c.hp, L.regen = Rules.regen(c.hp, c.maxHp, L.regen, dt)
@@ -297,7 +364,8 @@ function SettlementService:GetProduction(player: Player): { [string]: number }
 end
 
 function SettlementService:GetPopulation(player: Player): number
-	return Rules.populationForStage(self:GetStage(player))
+	local c = colonyOf(player)
+	return if c then math.floor(c.population or 1) else 1
 end
 
 function SettlementService:GetColony(player: Player): any?
@@ -310,7 +378,11 @@ function SettlementService:GetColony(player: Player): any?
 		stage = c.stage,
 		stageIndex = Config.getStageIndex(c.stage),
 		stageNumber = Config.stageNumber(c.stage),
-		population = Rules.populationForStage(c.stage),
+		population = math.floor(c.population or 1),
+		capacity = Population.capacity(dnaOf(player)),
+		growthPerSecond = if L and L.hold then 0 else Population.growthPerSecond(c.population or 1, Population.capacity(dnaOf(player)), dnaOf(player)),
+		unlockedStage = Population.unlockedStage(dnaOf(player)),
+		hold = L ~= nil and L.hold,
 		production = Rules.productionForStage(c.stage),
 		hp = c.hp,
 		maxHp = c.maxHp,
@@ -359,6 +431,8 @@ local function changeStage(player: Player, c: any, to: string, reason: string)
 		L.regen = 0
 		if L.look ~= Rules.visualTagForStage(to) or not L.model then
 			rebuild(player)
+		else
+			grow(player)
 		end
 	end
 	publish(player)
@@ -367,10 +441,34 @@ local function changeStage(player: Player, c: any, to: string, reason: string)
 	end
 end
 
+-- Every tick after the population step: a band crossed -> the stage follows; else the surface follows the count.
+onPopulation = function(player: Player, c: any, L: Live)
+	local stage = Population.stageFor(c.population or 1)
+	if stage ~= c.stage then
+		local hp = c.hp
+		changeStage(player, c, stage, "population")
+		c.hp = hp -- growing / shrinking does not heal the colony
+		publish(player)
+	else
+		local before = L.count
+		grow(player)
+		if L.count ~= before then
+			ProfileService:MarkChanged(player, "colony")
+		end
+	end
+end
+
+-- God-Creator view (2026-12-12): stages follow the population automatically; the paid advance is retired. Kept for
+-- the remote / dev command contract: answers AUTOMATIC with the population picture.
 function SettlementService:Advance(player: Player): (boolean, string, any?)
 	local d = ProfileService:GetData(player)
 	if not d then
 		return false, "NOT_READY", nil
+	end
+	if Population.AUTOMATIC ~= false then
+		local c = colonyOf(player) :: any
+		local nxt, target = Population.progressToNext(c.population or 1)
+		return false, "AUTOMATIC", { population = math.floor(c.population or 1), next = nxt, nextAt = target, capacity = Population.capacity(dnaOf(player)) }
 	end
 	local c = colonyOf(player) :: any
 	local ok, code, unmet = Rules.canAdvance(Rules.viewFromProfile(d), c.stage, os.time())
@@ -400,8 +498,47 @@ function SettlementService:SetStage(player: Player, stageId: any, reason: string
 	if not Config.get(stageId) then
 		return false, "UNKNOWN_STAGE"
 	end
+	-- population jumps to the stage's band and HOLDS there this session (so a dev / test stage isn't pulled back by
+	-- low DNA); :SetHold(player, false) / dev command colonygrow lets it grow again
+	c.population = math.max(1, Population.bandLow(stageId))
+	if live[player] then
+		(live[player] :: Live).hold = true
+	end
 	changeStage(player, c, stageId, reason or "dev")
 	return true, "OK"
+end
+
+-- Dev / tests: set the population (stage follows) and optionally hold it.
+function SettlementService:SetPopulation(player: Player, value: any, hold: boolean?): (boolean, string)
+	local c = colonyOf(player)
+	local v = tonumber(value)
+	if not c then
+		return false, "NOT_READY"
+	end
+	if not v or v ~= v or v < 1 or v > Population.MAX then
+		return false, "INVALID_AMOUNT"
+	end
+	c.population = v
+	local L = live[player]
+	if L then
+		L.hold = hold == true
+		onPopulation(player, c, L)
+	else
+		c.stage = Population.stageFor(v)
+	end
+	ProfileService:MarkChanged(player, "colony")
+	publish(player)
+	return true, "OK"
+end
+
+function SettlementService:SetHold(player: Player, on: boolean): boolean
+	local L = live[player]
+	if not L then
+		return false
+	end
+	L.hold = on == true
+	publish(player)
+	return true
 end
 
 local function ownerOf(owner: any): Player?
@@ -460,7 +597,8 @@ function SettlementService:DamageColony(attacker: Player?, owner: any, amount: a
 	local reward = if attacker then Rules.raidReward(from, c) else nil
 	c.storedCredits = 0
 	c.storedMaterials = {}
-	local to = Rules.dropTarget(from)
+	c.population = Population.afterRaid(c.population or 1)
+	local to = Population.stageFor(c.population)
 	changeStage(p, c, to, "raid")
 	local granted = nil
 	if attacker and reward and ProfileService:GetData(attacker) then
@@ -557,6 +695,10 @@ function SettlementService:Start()
 			elseif cmd == "warzone" then
 				SettlementService:SetWarZone(a, b == true)
 				return true
+			elseif cmd == "population" then -- (player, value, hold?)
+				return table.pack(SettlementService:SetPopulation(a, b, c == true))
+			elseif cmd == "hold" then
+				return SettlementService:SetHold(a, b == true)
 			elseif cmd == "setHp" then
 				local col = colonyOf(a)
 				if col then

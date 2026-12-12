@@ -117,6 +117,17 @@ task.spawn(function()
 	end
 end)
 
+-- Developer chat commands (2026-12-12): "/colonystage 2", "/colony", "/warzone 1 on", ... Active only where the
+-- Dev_Command remote exists and the server accepts this player (Studio, or a listed developer); nothing otherwise.
+task.spawn(function()
+	local ok, err = pcall(function()
+		require(Controllers:WaitForChild("DevChatController")).init()
+	end)
+	if not ok then
+		warn("[PF] dev chat init failed:", err)
+	end
+end)
+
 -- Planet DNA & Evolution feedback (Developer B) + the PLANET FORGE interface (Developer A).
 -- The interface replaces Developer B's PlanetLabUI presentation (allowed by its header); if the interface
 -- fails to boot, PlanetLabUI is started instead so the evolution gameplay is never without a UI.

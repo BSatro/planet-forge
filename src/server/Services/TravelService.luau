@@ -2,13 +2,14 @@
 -- TravelService — owner: Live Gameplay (Travel Home & Hub buttons, 2026-12-08). Server side of the HUD travel
 -- buttons (UI/Panels/TravelButtonsPanel).
 --   Remote Travel_HomeHub {requestId, action = "home" | "hub"} -> Action_Result
---     home : the player's OWN slot (PlanetSlotService:GetSlot — the client never names a destination)
+--     home : the player's OWN Creator Station above their planet ("creator", God-Creator view 2026-12-12; was the
+--            planet surface; needs a slot: PlanetSlotService:GetSlot — the client never names a destination)
 --     hub  : THE FORGE station ("station")
 --     then CharacterService:WarpTo (the same fade-out / move / arrival FX as a warp pad; a visit ends and flight
 --     ends on the warp as usual).
 --     Refused: INVALID_PAYLOAD, DEAD, IN_RIFT, HARVESTING, BUSY (already warping), COOLDOWN {retryIn} (TravelConfig
 --     .COOLDOWN, 3 s per player), NO_PLANET, and CharacterService's NOT_READY / NOT_FOUND / ALREADY_ACTIVE.
---     OK data = { destination = slot | "station", slot?, cooldown }.
+--     OK data = { destination = "creator" | "station", slot?, cooldown }.
 --   Travel_Warp (warp pads, panels) is unchanged. This lives outside CharacterService because the rift / harvest
 --   checks need RiftService and HarvestService, which require CharacterService themselves (a cycle otherwise).
 -- Public API: :Request(player, action) -> ok, code, data
@@ -56,7 +57,7 @@ function TravelService:Request(player: Player, action: any): (boolean, string, a
 		if not slot or not WorldLayout.isActiveSlot(slot) then
 			return false, "NO_PLANET", nil
 		end
-		destination = slot
+		destination = "creator"
 	end
 	local warp = CharacterService:WarpTo(player, destination)
 	if warp ~= "OK" then
