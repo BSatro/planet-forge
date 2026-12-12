@@ -119,10 +119,16 @@ function C.glass(props: { name: string?, dims: UDim2?, pos: UDim2?, anchor: Vect
 		C.gradient(Color3.fromRGB(255, 255, 255), Col.VioletDeep, 90, 0, 0).Parent = f
 		f.BackgroundColor3 = Col.Panel
 		local g = f:FindFirstChildOfClass("UIGradient") :: UIGradient
-		g.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(30, 40, 86)), ColorSequenceKeypoint.new(0.25, Col.Panel), ColorSequenceKeypoint.new(1, Col.VioletDeep) })
+		g.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Col.PanelHi), ColorSequenceKeypoint.new(0.22, Col.Panel), ColorSequenceKeypoint.new(1, Col.VioletDeep) })
 		C.stroke(Col.Cyan, 0.55, Theme.Stroke.thin).Parent = f
+		-- Galactic UI 3.0: thin top sheen (the glass edge catching light), fades out at both ends
+		C.make("Frame", { Name = "Sheen", BackgroundColor3 = Col.Cyan, BackgroundTransparency = 0.55, BorderSizePixel = 0, Position = UDim2.fromOffset(20, 1), Size = UDim2.new(1, -40, 0, 1), Parent = f }, {
+			C.make("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 1) }) }),
+		})
 	elseif v == "card" then
-		C.stroke(Col.Cyan, 0.8, Theme.Stroke.thin).Parent = f
+		C.stroke(Col.Cyan, 0.78, Theme.Stroke.thin).Parent = f
+		-- Galactic UI 3.0: subtle top-lit depth on cards
+		C.make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(196, 204, 228)) }).Parent = f
 	end
 	if props.brackets then
 		C.brackets(f, Col.Cyan, 14, 2)
@@ -247,6 +253,7 @@ export type Button = {
 	setBusy: (self: Button, busy: boolean) -> (),
 	setSelected: (self: Button, on: boolean) -> (),
 	setStyle: (self: Button, style: string) -> (),
+	setIcon: (self: Button, name: string?) -> (),
 	enabled: boolean,
 	busy: boolean,
 }
@@ -282,8 +289,12 @@ function C.button(p: { text: string?, icon: string?, style: string?, dims: UDim2
 		C.pad(0, if p.iconOnly then 0 else 14, 0, if p.iconOnly then 0 else 14),
 	})
 	local icon: Frame? = nil
+	-- Galactic UI 3.1: on solid (filled) buttons the filled credit coin reads as a dark blob; use its line version
+	local function glyph(name: string): string
+		return if name == "credits" and p.style == "solid" then "coin" else name
+	end
 	if p.icon then
-		icon = C.icon(p.icon, math.floor(h * 0.46), style.text, inner, 1)
+		icon = C.icon(glyph(p.icon), math.floor(h * 0.46), style.text, inner, 1)
 	end
 	local label: TextLabel? = nil
 	if p.text and not p.iconOnly then
@@ -326,7 +337,7 @@ function C.button(p: { text: string?, icon: string?, style: string?, dims: UDim2
 	end)
 	b.MouseButton1Down:Connect(function()
 		if obj.enabled and not obj.busy then
-			Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.06, { Scale = 0.97 }, nil, nil, "press")
+			Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.08, { Scale = 0.97 }, nil, nil, "press") -- Galactic UI 3.0: brief press range 0.08-0.12 s
 		end
 	end)
 	b.MouseButton1Up:Connect(function()
@@ -344,6 +355,22 @@ function C.button(p: { text: string?, icon: string?, style: string?, dims: UDim2
 	function obj:setEnabled(on: boolean, reason: string?)
 		obj.enabled = on
 		obj._reason = reason
+		paint()
+	end
+	-- Galactic 3.0: swap the leading glyph so a state reads by shape, not only by colour
+	obj._iconName = p.icon
+	function obj:setIcon(name: string?)
+		if obj._iconName == name then
+			return
+		end
+		obj._iconName = name
+		if icon then
+			icon:Destroy()
+			icon = nil
+		end
+		if name then
+			icon = C.icon(glyph(name), math.floor(h * 0.46), Col.TextMute, inner, 1)
+		end
 		paint()
 	end
 	function obj:setText(t: string)
@@ -409,14 +436,30 @@ function C.hexButton(p: { icon: string, label: string, hotkey: string?, onClick:
 	local badge = C.make("Frame", { Name = "Badge", Visible = false, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(d * 0.82, d * 0.2), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = Col.Magenta, ZIndex = 8, Parent = b }, { C.corner(10), C.stroke(Col.Navy, 0, 2) })
 	local badgeText = C.text({ text = "", size = S.Micro, font = F.Bold, color = Col.Text, align = Enum.TextXAlignment.Center, dims = UDim2.fromScale(1, 1), parent = badge })
 	badgeText.ZIndex = 9
-	if p.hotkey then
-		C.tooltip(b, string.format("%s  [%s]", p.label, p.hotkey))
-	else
-		C.tooltip(b, p.label)
-	end
+	-- Galactic UI 3.0: label flyout (the compact dock hides captions) - shows on mouse hover and gamepad focus,
+	-- replaces the delayed tooltip; the icon nudges up on hover; the attention pulse has its own UIScale so it
+	-- no longer fights the press feedback
+	local pulseScale = C.make("UIScale", { Name = "Pulse", Parent = group })
+	local nudge = C.make("UIScale", { Name = "Nudge", Parent = icon })
+	local fly = C.make("Frame", { Name = "Flyout", Visible = false, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromOffset(-8, d / 2), Size = UDim2.fromOffset(0, 30), AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = Col.Panel, BackgroundTransparency = 0.04, ZIndex = 20, Parent = b }, { C.corner(R.s), C.stroke(Col.Cyan, 0.4, 1), C.pad(0, 12, 0, 12) })
+	local flyText = C.text({ text = string.upper(p.label) .. (if p.hotkey then string.format('   <font color="#9EADC7">%s</font>', p.hotkey) else ""), rich = true, size = S.Small, font = F.Bold, color = Col.Text, dims = UDim2.new(0, 0, 1, 0), parent = fly })
+	flyText.AutomaticSize = Enum.AutomaticSize.X
+	flyText.TextTruncate = Enum.TextTruncate.None -- an auto-sized label must not truncate (it collapsed to 0 width)
+	flyText.ZIndex = 21
+	local _ = pulseScale
 	local obj: any = { Instance = b, _hover = false, _active = false, _pulse = nil :: thread? }
 	local function paint()
 		local hot = obj._hover or obj._active
+		local UIS = game:GetService("UserInputService")
+		local showFly = obj._hover and p.label ~= "" and (UIS.MouseEnabled or UIS.GamepadEnabled)
+		if showFly and not fly.Visible then
+			fly.Visible = true
+			fly.Position = UDim2.fromOffset(2, d / 2)
+			Motion.tween(fly, Theme.Motion.fast, { Position = UDim2.fromOffset(-8, d / 2) }, Enum.EasingStyle.Quad, nil, "fly")
+		elseif not showFly then
+			fly.Visible = false
+		end
+		Motion.tween(nudge, Theme.Motion.fast, { Scale = if obj._hover then 1.12 else 1 }, Enum.EasingStyle.Quad, nil, "nudge")
 		Motion.tween(group, Theme.Motion.fast, { GroupTransparency = if hot then 0 else 0.18 }, nil, nil, "grp")
 		for _, f in glow:GetChildren() do
 			Motion.tween(f, Theme.Motion.fast, { BackgroundTransparency = if obj._active then 0.72 elseif obj._hover then 0.8 else 0.9 }, nil, nil, "glow")
@@ -427,8 +470,8 @@ function C.hexButton(p: { icon: string, label: string, hotkey: string?, onClick:
 	b.MouseLeave:Connect(function() obj._hover = false paint() end)
 	b.SelectionGained:Connect(function() obj._hover = true paint() end)
 	b.SelectionLost:Connect(function() obj._hover = false paint() end)
-	b.MouseButton1Down:Connect(function() Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.06, { Scale = 0.94 }, nil, nil, "press") end)
-	b.MouseButton1Up:Connect(function() Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.14, { Scale = 1 }, nil, nil, "press") end)
+	b.MouseButton1Down:Connect(function() Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.08, { Scale = 0.94 }, nil, nil, "press") end) -- brief press range 0.08-0.12 s
+	b.MouseButton1Up:Connect(function() Motion.tween(b:FindFirstChild("Press") :: UIScale, 0.12, { Scale = 1 }, nil, nil, "press") end)
 	b.Activated:Connect(function()
 		C.hideTooltip()
 		p.onClick()
@@ -452,7 +495,7 @@ function C.hexButton(p: { icon: string, label: string, hotkey: string?, onClick:
 		end
 		if on then
 			obj._pulse = task.spawn(function()
-				local scale = b:FindFirstChild("Press") :: UIScale
+				local scale = group:FindFirstChild("Pulse") :: UIScale
 				while true do
 					Motion.tween(scale, 0.5, { Scale = 1.07 }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, "pulse")
 					task.wait(0.55)
@@ -461,7 +504,7 @@ function C.hexButton(p: { icon: string, label: string, hotkey: string?, onClick:
 				end
 			end)
 		else
-			(b:FindFirstChild("Press") :: UIScale).Scale = 1
+			(group:FindFirstChild("Pulse") :: UIScale).Scale = 1
 		end
 	end
 	paint()
@@ -683,6 +726,46 @@ function C.pool(create: (index: number) -> any): Pool
 		end
 	end
 	return obj :: Pool
+end
+
+-- Galactic UI 3.1: one empty-state block (icon badge, title, one-line explanation, optional action) so an empty list
+-- says what is missing and how to change it, instead of one small line over a blank panel. The action must be a
+-- REAL system the caller already has (never a placeholder button). Returns { Instance, setText(title, body),
+-- setAction(text?, fn?) }.
+function C.emptyState(p: { parent: Instance?, icon: string?, title: string, body: string, actionText: string?, action: (() -> ())?, order: number?, name: string?, width: number? }): any
+	local f = C.make("Frame", { Name = p.name or "EmptyState", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = p.order or 0, Parent = p.parent }, {
+		C.list(Enum.FillDirection.Vertical, Sp.s, Enum.HorizontalAlignment.Center),
+		C.pad(Sp.xl, Sp.l, Sp.xl, Sp.l),
+	})
+	local badge = C.make("Frame", { Name = "Badge", BackgroundColor3 = Col.VioletDeep, Size = UDim2.fromOffset(52, 52), LayoutOrder = 1, Parent = f }, { C.corner(26), C.stroke(Col.Cyan, 0.45, 1.5) })
+	local ic = C.icon(p.icon or "info", 24, Col.Cyan, badge)
+	ic.AnchorPoint = Vector2.new(0.5, 0.5)
+	ic.Position = UDim2.fromScale(0.5, 0.5)
+	local w = p.width or 440
+	local title = C.text({ name = "Title", text = string.upper(p.title), size = S.Heading, font = F.Display, color = Col.Text, align = Enum.TextXAlignment.Center, parent = f, order = 2, dims = UDim2.new(0, w, 0, 22) })
+	local body = C.text({ name = "Body", text = p.body, size = S.Small, color = Col.TextDim, align = Enum.TextXAlignment.Center, autoY = true, parent = f, order = 3 })
+	body.Size = UDim2.new(0, w, 0, 0)
+	local cb: (() -> ())? = p.action
+	local btn = C.button({ text = p.actionText or "", style = "primary", dims = UDim2.new(0, 0, 0, 34), parent = f, order = 4, onClick = function()
+		if cb then
+			cb()
+		end
+	end })
+	btn.Instance.AutomaticSize = Enum.AutomaticSize.X
+	btn.Instance.Visible = p.actionText ~= nil and p.action ~= nil
+	local obj = { Instance = f }
+	function obj.setText(t: string, b: string)
+		title.Text = string.upper(t)
+		body.Text = b
+	end
+	function obj.setAction(text: string?, fn: (() -> ())?)
+		cb = fn
+		btn.Instance.Visible = text ~= nil and fn ~= nil
+		if text then
+			btn:setText(text)
+		end
+	end
+	return obj
 end
 
 return C

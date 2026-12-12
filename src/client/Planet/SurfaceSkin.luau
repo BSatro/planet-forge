@@ -23,6 +23,8 @@ local SurfaceSkin = {}
 local HI = { lon = 128, lat = 64 } -- 16k triangles, max chord error R*(1-cos(pi/128)) = 0.05 studs at R = 160
 local LO = { lon = 48, lat = 24 } -- far LOD
 local LOD_DISTANCE = 900
+local LOAD_TIMEOUT = 20 -- s to wait for the skin mesh before keeping the default planet rendering
+local LOAD_ATTEMPTS = 3 -- PreloadAsync calls (a failed fetch is retried)
 local MIRROR = { "Color", "Material", "MaterialVariant", "Transparency", "Reflectance", "CastShadow" }
 
 local meshes: { [string]: any } = {}
@@ -196,21 +198,45 @@ function SurfaceSkin.attach(model: Model)
 		lo.Parent = folder
 	end
 	setLod(s, false)
-	-- hide the coarse Ball only once the skin's mesh is really there (never a frame without a planet)
+	-- hide the coarse Ball only once the skin's mesh is really there (never a frame without a planet).
+	-- 2026-11-27: the status used to be checked once, right after PreloadAsync. With all planets attaching at once
+	-- the shared mesh could still be "Loading" at that moment, and slots 1-3 (home planet included) were wrongly
+	-- left on the faceted Ball. Now: keep waiting while it loads, retry the fetch after a failure, and give up only
+	-- after LOAD_ATTEMPTS failed fetches or LOAD_TIMEOUT seconds.
 	task.spawn(function()
-		local okLoad = pcall(function()
-			ContentProvider:PreloadAsync({ hi })
-		end)
+		local meshId = (hi :: any).MeshId
+		local hasId = type(meshId) == "string" and meshId ~= ""
+		local deadline = os.clock() + LOAD_TIMEOUT
+		local attempts = 0
+		local ready = false
+		while os.clock() < deadline do
+			if skins[model] ~= s then
+				return -- detached in the meantime
+			end
+			local status = if hasId then ContentProvider:GetAssetFetchStatus(meshId) else Enum.AssetFetchStatus.Success
+			if status == Enum.AssetFetchStatus.Success then
+				ready = true
+				break
+			elseif status == Enum.AssetFetchStatus.Loading then
+				task.wait(0.25)
+			elseif attempts < LOAD_ATTEMPTS then
+				attempts += 1
+				pcall(function()
+					ContentProvider:PreloadAsync({ hi })
+				end)
+				task.wait() -- re-read the status on the next pass
+			else
+				break -- every fetch failed
+			end
+		end
 		if skins[model] ~= s then
 			return
 		end
-		local meshId = (hi :: any).MeshId
-		local status = if type(meshId) == "string" and meshId ~= "" then ContentProvider:GetAssetFetchStatus(meshId) else Enum.AssetFetchStatus.Success
-		if okLoad and status == Enum.AssetFetchStatus.Success then
+		if ready then
 			s.ready = true
 			core.LocalTransparencyModifier = 1 -- the coarse Ball stays for physics/raycasts, the skin is drawn instead
 		else
-			warn("[PF] SurfaceSkin: skin mesh failed to load - keeping the default planet rendering")
+			warn(string.format("[PF] SurfaceSkin: skin mesh did not load (%d fetch attempts, %.0f s) - keeping the default planet rendering for %s", attempts, LOAD_TIMEOUT, model.Name))
 			SurfaceSkin.detach(model)
 		end
 	end)

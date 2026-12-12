@@ -23,6 +23,7 @@ local UIRoot = require(script.Parent.UIRoot)
 local UIData = require(script.Parent.UIData)
 local Hud = require(script.Parent.Hud)
 local ForgeBot = require(script.Parent.ForgeBot)
+local Presenter = require(script.Parent.Presenter) -- Galactic UI 3.1
 local Kit = script.Parent.Kit
 local Theme = require(Kit.Theme)
 local C = require(Kit.Components)
@@ -366,6 +367,7 @@ local function reveal(t: any)
 		end
 		deps.camera.setShowcase(point, 15, up)
 		UIRoot.setHudHidden("reveal", true)
+		Presenter.begin("reveal", { timeout = 8 }) -- toasts wait for the camera reveal; ForgeBot narrates it
 		local t0 = os.clock()
 		while revealActive and os.clock() - t0 < 3.6 do
 			task.wait(0.05)
@@ -375,6 +377,7 @@ local function reveal(t: any)
 			deps.camera.clearShowcase()
 		end
 		UIRoot.setHudHidden("reveal", false)
+		Presenter.finish("reveal")
 	end)
 end
 
@@ -426,6 +429,12 @@ update = function()
 		end
 	end
 	if introPlaying then
+		return
+	end
+	-- planet-first spawn (2026-11-27): until the character exists we can't tell where the player is; deciding now
+	-- would flash step 1 ("reach your planet") at someone who is about to land on it. CharacterAdded re-runs update.
+	local char = player.Character
+	if not visitedOwnPlanet and not (char and char:FindFirstChild("HumanoidRootPart")) then
 		return
 	end
 	local done1 = visitedOwnPlanet or harvests > 0 or disc > 0
@@ -570,8 +579,11 @@ function Onboarding.init(d: any?)
 			end
 		end
 		if (t.stageTo or 0) > (t.stageFrom or 0) then
-			local st = UIData.Evolution.stage()
-			ForgeBot.say(string.format("Stage up! Your world is now %s.", (st and st.name) or "evolving"), { id = "stage_" .. tostring(t.stageTo), mood = "celebrate", priority = 2 })
+			-- Galactic UI 3.1: the EvolutionScreen already announces the new stage (name, formations, rewards); ForgeBot
+			-- no longer repeats it. Its line is the NEXT step, and it waits until the player closes that screen.
+			ForgeBot.say("New stage, new chemistry: check the DNA Lab for reactions your world can try now.", { id = "stage_" .. tostring(t.stageTo), mood = "happy", priority = 2, actionText = "Open DNA Lab", action = function()
+				UIRoot.open("dna")
+			end })
 		end
 	end)
 	hookHarvest()

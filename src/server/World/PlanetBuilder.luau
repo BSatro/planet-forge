@@ -235,13 +235,28 @@ function PlanetBuilder.build(params: Params): (Model, Model)
 	e.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(1, 1) })
 	e.Parent = pad
 
-	-- designated spawn point (invisible marker; CharacterService/PlanetService read it)
+	-- designated spawn point: a real SpawnLocation (planet-first spawn, 2026-11-27). CharacterService sets it as the
+	-- owner's Player.RespawnLocation, then places the character exactly at WorldLayout.getPlanetSpawn(slot).
+	-- Enabled = true: Roblox ignores a disabled SpawnLocation as RespawnLocation (verified in Studio 2026-11-27: the
+	-- character then appeared at the hub first). CharacterService sets RespawnLocation before every LoadCharacter.
 	local spawnCf = WorldLayout.getPlanetSpawn(slot)
-	local sp = newPart("SpawnPoint", model, false)
+	local sp = Instance.new("SpawnLocation")
+	sp.Name = "SpawnPoint"
+	sp.Anchored = true
+	sp.CanCollide = false
+	sp.CanQuery = false
+	sp.CanTouch = false
+	sp.CastShadow = false
+	sp.Enabled = true
+	sp.Neutral = true
+	sp.Duration = 0
+	sp.TopSurface = Enum.SurfaceType.Smooth
+	sp.BottomSurface = Enum.SurfaceType.Smooth
 	sp.Size = Vector3.new(4, 0.2, 4)
 	sp.CFrame = spawnCf * CFrame.new(0, -3.4, 0)
 	sp.Transparency = 1
 	sp:SetAttribute("PFSpawnFor", slot)
+	sp.Parent = model
 
 	buildLabel(core, slot, radius)
 	model.ModelStreamingMode = Enum.ModelStreamingMode.Persistent

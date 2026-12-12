@@ -80,7 +80,12 @@ function StoreEntry.init()
 		if msg.kind == "passGranted" then
 			toast(itemName(msg.key) .. " unlocked — thank you! Equip it under Cosmic Store › Appearance.", "success", "star")
 		elseif msg.kind == "productGranted" then
-			toast(itemName(msg.key) .. " added. Launching around your planet when possible.", "success", "star")
+			local prod = MonetizationConfig.product(msg.key)
+			if prod and prod.grants and prod.grants.fireworks then
+				toast(itemName(msg.key) .. " added. Launching around your planet when possible.", "success", "star")
+			else
+				toast(itemName(msg.key) .. " is active — thank you!", "success", "star")
+			end
 		elseif msg.kind == "cancelled" then
 			toast("Purchase cancelled — nothing was charged.", "info", "info")
 		end

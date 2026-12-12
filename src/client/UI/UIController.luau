@@ -36,6 +36,15 @@ local function register(module: Instance?, def: { [string]: any })
 		impl.setDeps(deps)
 	end
 	UIRoot.registerPanel(def :: any)
+	-- panels are built on first open; init (optional) runs now for what must exist before that (world prompts)
+	if impl.init then
+		task.spawn(function()
+			local okInit, err = pcall(impl.init)
+			if not okInit then
+				warn("[PF][UI] init failed:", module.Name, err)
+			end
+		end)
+	end
 end
 
 function UIController.init(d: any?): boolean
@@ -45,19 +54,27 @@ function UIController.init(d: any?): boolean
 		return false
 	end
 	local P = UI:FindFirstChild("Panels")
-	register(P and P:FindFirstChild("DnaPanel"), { id = "dna", title = "Planet DNA Lab", icon = "dna", hotkey = Enum.KeyCode.L, hotkeyLabel = "L", gamepadKey = Enum.KeyCode.DPadUp })
+	register(P and P:FindFirstChild("DnaPanel"), { id = "dna", title = "Planet DNA Lab", icon = "dna", hotkey = Enum.KeyCode.L, hotkeyLabel = "L", gamepadKey = Enum.KeyCode.DPadUp, wideSize = Vector2.new(1180, 650) })
 	register(P and P:FindFirstChild("QuestPanel"), { id = "quests", title = "Quests", icon = "objective", hotkey = Enum.KeyCode.Y, hotkeyLabel = "Y" })
 	register(P and P:FindFirstChild("HarvesterPanel"), { id = "harvester", title = "Gravity Harvester", icon = "harvester", hotkey = Enum.KeyCode.H, hotkeyLabel = "H" })
 	register(P and P:FindFirstChild("InventoryPanel"), { id = "inventory", title = "Inventory", icon = "inventory", hotkey = Enum.KeyCode.I, hotkeyLabel = "I", gamepadKey = Enum.KeyCode.DPadRight })
 	register(P and P:FindFirstChild("CodexPanel"), { id = "codex", title = "Planet Codex", icon = "codex", hotkey = Enum.KeyCode.K, hotkeyLabel = "K", gamepadKey = Enum.KeyCode.DPadLeft })
 	register(P and P:FindFirstChild("ExpeditionPanel"), { id = "expedition", title = "Expedition", icon = "expedition", hotkey = Enum.KeyCode.X, hotkeyLabel = "X" })
 	register(P and P:FindFirstChild("SocialPanel"), { id = "social", title = "Planets", icon = "planet", hotkey = Enum.KeyCode.P, hotkeyLabel = "P" })
+	register(P and P:FindFirstChild("LeaderboardPanel"), { id = "leaderboard", title = "Leaderboards", icon = "podium", hotkey = Enum.KeyCode.G, hotkeyLabel = "G" })
 	register(P and P:FindFirstChild("EventsPanel"), { id = "events", title = "Cosmic Events", icon = "star", hotkey = Enum.KeyCode.J, hotkeyLabel = "J" })
 	register(P and P:FindFirstChild("StorePanel"), { id = "store", title = "Cosmic Store", icon = "store", hotkey = Enum.KeyCode.B, hotkeyLabel = "B" })
 	register(P and P:FindFirstChild("SettingsPanel"), { id = "settings", title = "Settings", icon = "settings", hotkey = Enum.KeyCode.O, hotkeyLabel = "O" })
 	safe("hud", Hud.init)
+	-- Galactic UI 3.1: reward / notification coordinator (presentation only)
+	local presenterMod = UI:FindFirstChild("Presenter")
+	if presenterMod then
+		safe("Presenter", function()
+			(require(presenterMod) :: any).init()
+		end)
+	end
 	UIData.Changed:Connect(UIRoot.refreshOpen)
-	for _, name in { "SettingsApplier", "EvolutionScreen", "Onboarding", "WorldUI", "RiftHud", "EventHud", "QuestNotifier", "SprintButton" } do
+	for _, name in { "SettingsApplier", "EvolutionScreen", "Onboarding", "WorldUI", "RiftHud", "EventHud", "QuestNotifier", "SprintButton", "FlightHud" } do
 		local mod = UI:FindFirstChild(name)
 		if mod then
 			safe(name, function()
@@ -65,6 +82,27 @@ function UIController.init(d: any?): boolean
 				impl.init(deps)
 			end)
 		end
+	end
+	-- Base Protection System (2026-12-07): the HUD shield chip (lives in Panels per the brief; not a modal panel)
+	local protectionMod = P and P:FindFirstChild("ProtectionPanel")
+	if protectionMod then
+		safe("ProtectionPanel", function()
+			(require(protectionMod) :: any).init(deps)
+		end)
+	end
+	-- Travel Home & Hub buttons (2026-12-08): HUD widget in Panels, like the ProtectionChip (not a modal panel)
+	local travelMod = P and P:FindFirstChild("TravelButtonsPanel")
+	if travelMod then
+		safe("TravelButtonsPanel", function()
+			(require(travelMod) :: any).init(deps)
+		end)
+	end
+	-- Settlement Progression (2026-12-09): HUD colony button + card (Panels, not a modal panel; replaced the Build menu)
+	local colonyMod = P and P:FindFirstChild("SettlementPanel")
+	if colonyMod then
+		safe("SettlementPanel", function()
+			(require(colonyMod) :: any).init(deps)
+		end)
 	end
 	-- world events (input + replaceable effects) and the planet showcase; each isolated
 	local Client = UI.Parent
@@ -95,7 +133,7 @@ function UIController.init(d: any?): boolean
 			elseif cmd == "realViewport" then
 				UIRoot.clearForcedViewport()
 			elseif cmd == "toast" then
-				UIRoot.toast(a, b)
+				UIRoot.toast(a, b, c)
 			elseif cmd == "confirm" then
 				UIRoot.confirm({ title = a, body = b, onConfirm = function() end })
 			elseif cmd == "closeModal" then
@@ -106,6 +144,11 @@ function UIController.init(d: any?): boolean
 				local mod = UI:FindFirstChild(a, true)
 				local impl = mod and require(mod) :: any
 				return impl and impl[b] and impl[b]()
+			elseif cmd == "invoke" then
+				-- Galactic UI 3.1 tests: call a UI module function with arguments (c = array of args)
+				local mod = UI:FindFirstChild(a, true)
+				local impl = mod and require(mod) :: any
+				return impl and impl[b] and impl[b](table.unpack(c or {}))
 			end
 			return { open = UIRoot.current(), mode = UIRoot.mode(), size = UIRoot.size(), hud = UIRoot.hudVisible(), modal = UIRoot.modalOpen() }
 		end

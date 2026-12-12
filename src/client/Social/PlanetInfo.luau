@@ -29,6 +29,17 @@ local REASONS: { [string]: string } = {
 	IN_RIFT = "Finish your rift first.",
 	HARVESTING = "Leave the harvester first.",
 	RATE_LIMITED = "Slow down a little.",
+	-- Friend Planet Visits (Planet_Visit)
+	SELF = "That's your own planet — use Go home instead.",
+	NOT_ONLINE = "That explorer isn't on this server any more.",
+	NO_PLANET = "That explorer has no planet right now.",
+	NOT_ALLOWED = "You can only visit friends or explorers in this server.",
+	HOST_AWAY = "The owner isn't on their planet right now — try again when they're home.",
+	ALREADY_THERE = "You're already on that planet.",
+	BUSY = "You're already travelling.",
+	NOT_VISITING = "You're not visiting anyone.",
+	VISITING = "You're visiting — that's read-only here. Return home first.",
+	USE_PLANET_VISIT = "Use Visit (Social panel or the station hologram) to travel to another explorer's planet.",
 }
 
 function PlanetInfo.reasonText(code: string?): string
@@ -167,9 +178,29 @@ function PlanetInfo.react(slot: number, kind: string): (boolean, string, any)
 	return ok, code, data
 end
 
-function PlanetInfo.visit(slot: number): (boolean, string)
-	local ok, code = request("visit", { slot = slot })
-	return ok, code
+-- Friend Planet Visits: the server decides whether the visit is allowed and where the visitor arrives.
+-- Returns ok, code, data ({slot, host, friend, arrival, returnTo} or {retryIn} on COOLDOWN).
+function PlanetInfo.visit(slot: number): (boolean, string, any)
+	local ok, code, data = ProfileClient.request("Planet_Visit", { targetSlot = slot })
+	return ok == true, tostring(code), data
+end
+
+function PlanetInfo.visitUser(userId: number): (boolean, string, any)
+	local ok, code, data = ProfileClient.request("Planet_Visit", { targetUserId = userId })
+	return ok == true, tostring(code), data
+end
+
+-- "Return": back to the planet the visitor left from (their own) or the station.
+function PlanetInfo.returnHome(): (boolean, string, any)
+	local ok, code, data = ProfileClient.request("Planet_Visit", { action = "return" })
+	return ok == true, tostring(code), data
+end
+
+function PlanetInfo.visitText(code: string?, data: any?): string
+	if code == "COOLDOWN" and type(data) == "table" and type(data.retryIn) == "number" then
+		return string.format("You can start another visit in %d s.", data.retryIn)
+	end
+	return PlanetInfo.reasonText(code)
 end
 
 function PlanetInfo.showcaseToken(slot: number): (boolean, string, any)

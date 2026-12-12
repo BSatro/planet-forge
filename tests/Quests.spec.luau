@@ -187,4 +187,62 @@ return function(ctx: any)
 		expect(select(2, QuestRules.claim(s, "day", 1, 2 * DAY - 10))).toBe("UNKNOWN_QUEST")
 		expect(QuestRules.claimable(s)).toBe(0)
 	end)
+
+	it("STARTER: once-quests are seeded from what the player already did, never roll over, pay items", function()
+		local ItemCatalog = ctx.require(RS.PF_Shared.Config.ItemCatalog)
+		expect(#QuestConfig.ORDER.once).toBe(4)
+		for _, id in QuestConfig.ORDER.once do
+			local d = QuestConfig.QUESTS[id]
+			expect(d ~= nil and d.period == "once" and QuestConfig.METRICS[d.metric] == true and d.target >= 1).toBe(true)
+		end
+		-- every extra reward item exists in the catalog (all quest kinds)
+		for _, d in QuestConfig.QUESTS do
+			for mid in d.materials or {} do
+				expect(ItemCatalog.MATERIALS[mid] ~= nil).toBe(true)
+			end
+			for cid in d.catalysts or {} do
+				expect(ItemCatalog.CATALYSTS[cid] ~= nil).toBe(true)
+			end
+		end
+		local s = QuestRules.reconcile(nil)
+		QuestRules.ensure(s, 7, MONDAY + 10, 1)
+		-- a veteran: already captured and reacted, no stage-up, no rift yet
+		expect(QuestRules.ensureOnce(s, { capture = 25, reaction = 3, stage = 0, rift = 0 })).toBe(true)
+		expect(QuestRules.ensureOnce(s, { capture = 99 })).toBe(false) -- idempotent: never re-seeded
+		local byId = {}
+		for i, e in s.once.q do
+			byId[e.id] = i
+		end
+		expect(s.once.q[byId.O_Capture].n).toBe(1) -- capped at target
+		expect(s.once.q[byId.O_Stage].n).toBe(0)
+		local before = QuestRules.claimable(s)
+		local ok, code, reward = QuestRules.claim(s, "once", byId.O_Reaction, MONDAY + 20)
+		expect(ok and code == "OK").toBe(true)
+		expect(reward and reward.catalysts and reward.catalysts.FrostSeed == 1).toBe(true)
+		expect(QuestRules.claimable(s)).toBe(before - 1)
+		QuestRules.progress(s, "stage", 1)
+		local _, _, r2 = QuestRules.claim(s, "once", byId.O_Stage, MONDAY + 30)
+		expect(r2 and r2.materials and r2.materials.CosmicCatalyst == 1).toBe(true)
+		-- a week later the starter list is untouched (claimed stays claimed, open stays open)
+		QuestRules.ensure(s, 7, MONDAY + 8 * DAY, 1)
+		expect(s.once.q[byId.O_Reaction].c ~= 0 and s.once.q[byId.O_Rift].n == 0).toBe(true)
+		local v = QuestRules.view(s, MONDAY + 8 * DAY)
+		expect(#v.once.list == 4 and v.once.endsAt == 0).toBe(true)
+		-- survives a save/load round trip through the schema
+		local p = Schema.reconcile({ schemaVersion = 2, quests = s }, MONDAY, 7)
+		expect(#p.quests.once.q).toBe(4)
+	end)
+
+	it("METRICS 2026-11-30: matter / rare / hub / stage are real metrics, six distinct activities per period", function()
+		for _, m in { "matter", "rare", "hub", "stage" } do
+			expect(QuestConfig.METRICS[m]).toBe(true)
+		end
+		expect(QuestConfig.COUNT.day).toBe(6)
+		expect(QuestConfig.COUNT.week).toBe(6)
+		for day = 20000, 20013 do
+			local ids = QuestRules.pick(424242, "day", day, 1)
+			expect(#ids).toBe(6) -- level 1 (no rift quests) still gets a full daily set
+		end
+		expect(#QuestRules.pick(424242, "week", 3000, 1)).toBe(6)
+	end)
 end

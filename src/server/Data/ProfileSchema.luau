@@ -13,6 +13,14 @@
 --   discoveries / codex / cosmetics   { [id]: unlockedAt }
 --   expeditions { history = { record }, active = { [id]: record }, totalCompleted = int }  (future system)
 --   stats       { [statId]: int }
+--   quests      daily / weekly / starter quests (QuestRules)      login  daily login streak (LoginStreak, 2026-11-30)
+--   badgesAwarded { ["<badge id>"] = time }   badgesEarned { [badgeKey] = time }   Roblox badges (BadgesConfig, 2026-11-30)
+--   leaderboard { [boardKey] = last value confirmed written to that OrderedDataStore }   (LeaderboardConfig, 2026-12-01)
+--   colony      { stage, hp, maxHp, storedCredits, storedMaterials = { [materialId]: n } }   the planet's colony
+--               (SettlementRules, 2026-12-09): stage id on the SettlementStageConfig ladder, HP, produced-not-deposited
+--   structures  RETIRED (placeable structures, 2026-12-03..08): no longer reconciled; SettlementService refunds what
+--               an old save still holds once and removes the section
+--   protection  { protectionUntil, newbieUntil }   base protection timers, unix s (ProtectionRules, 2026-12-07)
 --
 -- default(now)       -> a brand-new profile (starting kit from EconomyConfig).
 -- reconcile(p, now)  -> repairs a (migrated) profile IN PLACE: fills missing sections/keys, drops invalid
@@ -31,6 +39,17 @@ local MonetizationData = require(script.Parent.Parent.Monetization.MonetizationD
 local PlanetStateValidator = require(script.Parent.Parent.Evolution.PlanetStateValidator)
 -- quests (Live Gameplay, 2026-11-22): additive section, repaired by the pure QuestRules (no migration needed)
 local QuestRules = require(Shared.Quests.QuestRules)
+-- login streak (Live Gameplay, 2026-11-30): additive section, repaired by the pure LoginStreak (no migration, no
+-- CURRENT_VERSION bump: a version bump would make older servers refuse these saves as FUTURE_SCHEMA)
+local LoginStreak = require(Shared.Quests.LoginStreak)
+-- Roblox badges (Live Gameplay, 2026-11-30): two additive maps, same no-bump rule
+local BadgesConfig = require(Shared.Config.BadgesConfig)
+-- global leaderboards (Live Gameplay, 2026-12-01): additive map, same no-bump rule
+local LeaderboardConfig = require(Shared.Config.LeaderboardConfig)
+-- the colony (Settlement Progression, 2026-12-09; replaced the economy structures): additive section, same no-bump rule
+local SettlementRules = require(Shared.Settlement.SettlementRules)
+-- base protection (Base Protection System, 2026-12-07): additive section, same no-bump rule
+local ProtectionRules = require(Shared.Protection.ProtectionRules)
 
 local Schema = {}
 
@@ -157,6 +176,12 @@ function Schema.reconcile(p: any, now: number, userId: number?): any
 	p.reactions = PlanetStateValidator.reconcileCodex(p.reactions, now)
 	p.monetization = MonetizationData.reconcile(p.monetization, now)
 	p.quests = QuestRules.reconcile(p.quests) -- daily/weekly quests (INTERFACES §11)
+	p.login = LoginStreak.reconcile(p.login) -- daily login streak
+	p.badgesAwarded = BadgesConfig.reconcileAwarded(p.badgesAwarded) -- badge ids Roblox confirmed (AchievementService)
+	p.badgesEarned = BadgesConfig.reconcileEarned(p.badgesEarned) -- event badges reached (Solar Survivor, Week Warrior)
+	p.leaderboard = LeaderboardConfig.reconcileSubmitted(p.leaderboard) -- last values written to the leaderboards
+	p.colony = SettlementRules.reconcile(p.colony) -- the colony (SettlementService; p.structures is retired, see above)
+	p.protection = ProtectionRules.reconcile(p.protection, now) -- base protection timers (ProtectionService)
 
 	local exp = ensureTable(p, "expeditions")
 	local history = ensureTable(exp, "history")

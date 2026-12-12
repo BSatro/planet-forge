@@ -45,7 +45,7 @@ function Harvester.build(shell: any)
 	end })
 	ui.hint = C.text({ text = "At the harvester, press the prompt to operate it, then aim and lock onto passing meteors.", size = S.Small, color = Col.TextMute, autoY = true, parent = ls, order = 9 })
 	C.divider(ls, 10)
-	C.caption("Session totals", ls, 11)
+	C.caption("Your harvest record", ls, 11) -- 3.1: stats.harvests is server-persisted, not per session
 	ui.stats = C.text({ text = "", size = S.Small, color = Col.TextDim, autoY = true, parent = ls, order = 12 })
 
 	local right = C.make("Frame", { Name = "Upgrades", BackgroundTransparency = 1, Position = UDim2.fromOffset(316, 0), Size = UDim2.new(1, -316, 1, 0), Parent = body })
@@ -97,7 +97,14 @@ function Harvester.build(shell: any)
 		ui.go:setText(if onPlanet then "Show me the way" else "Travel to my planet")
 		ui.go:setEnabled(slot ~= nil)
 		local st = snap.stats or {}
-		ui.stats.Text = string.format("%s captures · %s matter harvested", UIData.fmt(st.harvests or 0), UIData.fmt(st.materialsHarvested or 0))
+		-- 3.1: explicit empty state instead of "0 captures · 0 matter harvested"
+		if (st.harvests or 0) == 0 then
+			ui.stats.Text = "No captures yet. Operate your harvester, charge a pulse and release it on a meteor core when the ring turns green."
+			ui.stats.TextColor3 = Col.TextMute
+		else
+			ui.stats.Text = string.format("%s capture%s · %s matter harvested", UIData.fmt(st.harvests), if st.harvests == 1 then "" else "s", UIData.fmt(st.materialsHarvested or 0))
+			ui.stats.TextColor3 = Col.TextDim
+		end
 		for _, id in ORDER do
 			local def = EconomyConfig.UPGRADES[id]
 			local u = snap.upgrades and snap.upgrades[id] or { level = 0, maxLevel = def.maxLevel }

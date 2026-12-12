@@ -122,6 +122,13 @@ G.credits = function(c)
 	inner:FindFirstChildOfClass("UIStroke").Transparency = 0.55
 	bar(c, 0.5, 0.5, 0, 0.32, 0, Color3.new(0, 0, 0)).BackgroundTransparency = 0.55
 end
+-- Galactic UI 3.1: line version of the credit coin for solid (filled) buttons, where the filled coin + black
+-- accents turned into a dark blob on cyan (QA: "Sell" credits symbol too dark)
+G.coin = function(c)
+	ring(c, 0.5, 0.5, 0.84)
+	ring(c, 0.5, 0.5, 0.46)
+	bar(c, 0.5, 0.5, 0, 0.3)
+end
 G.energy = function(c)
 	bar(c, 0.56, 0.3, 0, 0.44, 24, nil, false)
 	bar(c, 0.44, 0.7, 0, 0.44, 24, nil, false)
@@ -146,6 +153,15 @@ end
 G.lock = function(c)
 	ring(c, 0.5, 0.38, 0.4)
 	box(c, 0.5, 0.64, 0.6, 0.4, true, 0, 0.18)
+end
+-- Base Protection System (2026-12-07): heater shield outline + boss
+G.shield = function(c)
+	bar(c, 0.5, 0.18, 0.62, 0)
+	bar(c, 0.19, 0.36, 0, 0.36)
+	bar(c, 0.81, 0.36, 0, 0.36)
+	bar(c, 0.345, 0.7, 0.44, 0, 48)
+	bar(c, 0.655, 0.7, 0.44, 0, -48)
+	ring(c, 0.5, 0.45, 0.16, true)
 end
 G.star = function(c)
 	box(c, 0.5, 0.5, 0.48, 0.48, true, 0, 0.1)
@@ -259,6 +275,14 @@ end
 
 function Icons.has(name: string): boolean
 	return G[name] ~= nil
+end
+
+-- leaderboards (2026-12-01): a three-step podium with the winner's marker on top
+G.podium = function(c)
+	box(c, 0.5, 0.56, 0.28, 0.6, false, 0, 0.08)
+	box(c, 0.2, 0.68, 0.26, 0.36, false, 0, 0.08)
+	box(c, 0.8, 0.74, 0.26, 0.24, false, 0, 0.08)
+	ring(c, 0.5, 0.15, 0.16, true)
 end
 
 function Icons.new(name: string, sizePx: number, color: Color3): Frame

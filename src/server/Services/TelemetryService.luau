@@ -14,8 +14,10 @@
 --   Recurring funnel "Store" (one session per store visit): 1 StoreOpened · 2 PurchasePrompted · 3 PurchaseCompleted
 --     (CustomField01 = "Item - <key>"); fed by MonetizationService.StoreFunnel
 --   Economy: Credits sources / sinks by economy reason (Dev grants excluded), ending balance after the change
---   Custom "QuestClaimed" (daily/weekly quests, QuestService.QuestClaimed): CustomField01 = "Daily - <questId>" |
---     "Weekly - <questId>", CustomField02 = "Manual" | "Auto" (granted at period rollover); value = 1
+--   Custom "QuestClaimed" (daily/weekly/starter quests, QuestService.QuestClaimed): CustomField01 = "Daily - <questId>" |
+--     "Weekly - <questId>" | "Starter - <questId>", CustomField02 = "Manual" | "Auto" (granted at period rollover); value = 1
+--   Custom "BadgeEarned" (Roblox badge confirmed, AchievementService.BadgeAwarded): CustomField01 = badge id,
+--     CustomField02 = milestone (badge name, e.g. "Week Warrior"); value = 1
 -- Studio: AnalyticsService records nothing from Studio, but the calls are still made (pcall) and mirrored into a
 -- bounded in-memory log that ServerStorage.PF_TelemetryHook (Studio only) returns, so tests can verify them.
 local Players = game:GetService("Players")
@@ -33,6 +35,8 @@ local HarvestService = require(script.Parent.HarvestService)
 local PlanetDataService = require(script.Parent.PlanetDataService)
 local MonetizationService = require(script.Parent.MonetizationService)
 local QuestService = require(script.Parent.QuestService)
+local AchievementService = require(script.Parent.AchievementService)
+local BadgesConfig = require(ReplicatedStorage.PF_Shared.Config.BadgesConfig)
 
 local TelemetryService = {}
 
@@ -40,7 +44,7 @@ local CF = Enum.AnalyticsCustomFieldKeys
 local isStudio = RunService:IsStudio()
 local STEPS = { "Joined", "ReachedOwnPlanet", "FirstMeteorCapture", "FirstReaction", "TutorialComplete" }
 local SOURCE_TYPE: { [string]: string } = {
-	Harvest = "Gameplay", Expedition = "Gameplay", Event = "Gameplay", Quest = "TimedReward", Discovery = "Gameplay",
+	Harvest = "Gameplay", Expedition = "Gameplay", Event = "Gameplay", Quest = "TimedReward", Streak = "TimedReward", Discovery = "Gameplay",
 	Mastery = "Gameplay", StageUp = "Gameplay", LevelUp = "Gameplay", Evolution = "Gameplay", Sell = "Shop",
 }
 local SINK_TYPE: { [string]: string } = { Upgrade = "Shop", Evolution = "Gameplay" }
@@ -186,7 +190,11 @@ function TelemetryService:Start()
 		states[p] = nil
 	end)
 	QuestService.QuestClaimed:Connect(function(p: Player, kind: string, id: string, auto: boolean)
-		custom(p, "QuestClaimed", 1, (if kind == "day" then "Daily - " else "Weekly - ") .. id, if auto then "Auto" else "Manual")
+		custom(p, "QuestClaimed", 1, (if kind == "day" then "Daily - " elseif kind == "once" then "Starter - " else "Weekly - ") .. id, if auto then "Auto" else "Manual")
+	end)
+	AchievementService.BadgeAwarded:Connect(function(p: Player, key: string, badgeId: number)
+		local b = BadgesConfig.BY_KEY[key]
+		custom(p, "BadgeEarned", 1, tostring(badgeId), if b then b.name else key)
 	end)
 	HarvestService.CaptureCompleted:Connect(function(p: Player, info: any)
 		if type(info) == "table" and type(info.discoveries) == "table" and table.find(info.discoveries, "FirstHarvest") then

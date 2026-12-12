@@ -104,6 +104,7 @@ local REASONS: { [string]: string } = {
 	NOT_OWNED = "You don't own that cosmetic.",
 	RATE_LIMITED = "One moment…",
 	NOT_READY = "Your profile is still loading.",
+	VISITING = "Purchases are paused while you visit another planet — return home first.",
 	TIMEOUT = "The server didn't answer — nothing was charged. Try again.",
 }
 

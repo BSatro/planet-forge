@@ -116,6 +116,9 @@ ItemCatalog.COSMETICS = {
 	Atmosphere_Prismatic = { displayName = "Prismatic Atmosphere", category = "Atmosphere", color = Color3.fromRGB(220, 140, 255) },
 	Ring_Celestial = { displayName = "Celestial Ring", category = "PlanetRing", color = Color3.fromRGB(255, 230, 160) },
 	Ring_Primordial = { displayName = "Primordial Ring", category = "PlanetRing", color = Color3.fromRGB(180, 200, 220) },
+	-- Login streak rewards (2026-11-30): day 7 and day 14 of the 14-day track, granted once
+	Ring_Devoted = { displayName = "Devoted Orbit", category = "PlanetRing", color = Color3.fromRGB(150, 225, 255), color2 = Color3.fromRGB(90, 140, 255) },
+	Atmosphere_Starlit = { displayName = "Starlit Mantle", category = "Atmosphere", color = Color3.fromRGB(120, 150, 255), color2 = Color3.fromRGB(255, 220, 150), sky = true },
 	-- Premium presentation cosmetics (Game Passes, see MonetizationConfig). Fixed contents, never random.
 	Atmosphere_Nebula = { displayName = "Nebula Veil", category = "Atmosphere", color = Color3.fromRGB(170, 110, 255), color2 = Color3.fromRGB(255, 120, 210), sky = true, premium = true },
 	Atmosphere_Solaris = { displayName = "Solaris Corona", category = "Atmosphere", color = Color3.fromRGB(255, 196, 96), color2 = Color3.fromRGB(255, 110, 60), sky = true, premium = true },

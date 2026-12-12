@@ -10,12 +10,16 @@
 -- Fairness rules (enforced by tests): grants are cosmetic / presentation / celebration only. Nothing here may grant
 -- currencies, materials, XP, energy, upgrades, discoveries, branches, stages or expedition access. No paid
 -- randomized items: every grant is fixed and listed before purchase.
+-- EXCEPTION (owner request, Base Protection System 2026-12-07): `protectionSeconds` — a short raid shield
+-- (Protection90s, 90 s of base protection, applied by ProtectionService after the verified receipt). It is the only
+-- paid grant that touches gameplay; it gives nothing that can be kept, spent or progressed. Unlisted in the store.
+-- `listed = false` keeps a product out of the store catalog (sortedProducts); it is sold from its own UI.
 local MonetizationConfig = {}
 
 MonetizationConfig.VERSION = 1
 
 -- grant keys that are allowed at all (anything else fails validation)
-MonetizationConfig.ALLOWED_GRANTS = table.freeze({ cosmetics = true, presetSlots = true, fireworks = true })
+MonetizationConfig.ALLOWED_GRANTS = table.freeze({ cosmetics = true, presetSlots = true, fireworks = true, protectionSeconds = true })
 
 -- equippable presentation categories (ItemCatalog.COSMETICS[*].category)
 MonetizationConfig.COSMETIC_CATEGORIES = table.freeze({ "Atmosphere", "PlanetRing", "HarvesterFX" })
@@ -87,6 +91,22 @@ MonetizationConfig.PRODUCTS = {
 		suggestedPriceRobux = 25,
 		order = 1,
 	},
+	-- Base Protection System (2026-12-07): sold from the protection HUD only (listed = false); ProtectionService
+	-- applies it on MonetizationService.ProductGranted. productId nil = not on sale: never prompted, never shown.
+	Protection90s = {
+		key = "Protection90s",
+		productId = nil :: number?, -- REPLACE with the Developer Product ID from Creator Hub
+		name = "Base Protection 90s",
+		tagline = "A short shield for your base.",
+		description = "90 seconds of base protection: other players cannot damage your structures while it lasts (war zones excepted). Stacks with nothing else and grants nothing to keep.",
+		icon = "lock",
+		color = Color3.fromRGB(92, 230, 176),
+		grants = { protectionSeconds = 90 },
+		duration = 90,
+		suggestedPriceRobux = 15,
+		order = 2,
+		listed = false,
+	},
 }
 
 MonetizationConfig.FREE = { presetSlots = 1 }
@@ -156,10 +176,13 @@ function MonetizationConfig.sortedPasses(): { any }
 	return out
 end
 
+-- products shown in the store (listed ~= false)
 function MonetizationConfig.sortedProducts(): { any }
 	local out = {}
 	for _, p in MonetizationConfig.PRODUCTS do
-		table.insert(out, p)
+		if p.listed ~= false then
+			table.insert(out, p)
+		end
 	end
 	table.sort(out, function(a, b)
 		return a.order < b.order

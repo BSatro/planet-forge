@@ -566,6 +566,10 @@ function HarvestFX.perfect(pos: Vector3, up: Vector3, color: Color3, flourish: n
 	local f = flourish or 1
 	local calm = Styles.reducedMotion()
 	local gold = rgb(255, 215, 90)
+	-- Capture Juice 2.1: fast cyan energy shockwave leads the gold rings
+	local shock = faceRing(pos, 2, 0.12, rgb(90, 230, 255), 0)
+	tween(shock, if calm then 0.45 else 0.35, { Size = Vector3.new(0.05, 30, 30), Transparency = 1 })
+	releaseAfter(shock, 0.5)
 	local rings = if calm then 1 else 1 + math.min(f, 2)
 	for i = 1, rings do
 		local r = faceRing(pos, 2, 0.2, if i == 2 then color else gold, 0.05)
@@ -584,6 +588,37 @@ function HarvestFX.perfect(pos: Vector3, up: Vector3, color: Color3, flourish: n
 		tween(col, 0.7, { Size = Vector3.new(60, 0.3, 0.3), CFrame = CFrame.lookAt(pos, pos + up) * CFrame.Angles(0, math.pi / 2, 0) + up * 30, Transparency = 1 })
 		releaseAfter(col, 0.75)
 	end
+end
+
+-- Capture Juice 2.1: rarity-graded capture burst for NON-perfect captures (perfect ones use HarvestFX.perfect).
+-- common/uncommon subtle, rare stronger, epic purple, legendary golden, mythic/secret brief two-tone cosmic.
+-- Pooled rings + one-shot emitters only (released automatically); reduced motion: one ring, fewer particles.
+local TIER = {
+	{ rings = 0, n = 8, speed = 10, size = 0.7 },
+	{ rings = 0, n = 10, speed = 11, size = 0.75 },
+	{ rings = 1, n = 16, speed = 14, size = 0.9 },
+	{ rings = 1, n = 22, speed = 16, size = 1.0, color = rgb(190, 110, 255) },
+	{ rings = 2, n = 26, speed = 18, size = 1.05, color = rgb(255, 205, 90) },
+	{ rings = 2, n = 30, speed = 20, size = 1.1, cosmic = true },
+	{ rings = 2, n = 30, speed = 20, size = 1.1, cosmic = true },
+}
+function HarvestFX.captureBurst(pos: Vector3, order: number, color: Color3)
+	local t = TIER[math.clamp(order, 1, #TIER)]
+	local calm = Styles.reducedMotion()
+	local c0 = t.color or color
+	local c1 = if t.cosmic then rgb(90, 230, 255) else Color3.new(1, 1, 1)
+	local rings = if calm then math.min(t.rings, 1) else t.rings
+	for i = 1, rings do
+		local r = faceRing(pos, 2, 0.15, if i == 2 then c1 else c0, 0.1)
+		task.delay((i - 1) * 0.07, function()
+			if r.Parent then
+				tween(r, 0.45, { Size = Vector3.new(0.05, 12 + i * 5, 12 + i * 5), Transparency = 1 })
+			end
+		end)
+		releaseAfter(r, 0.6 + (i - 1) * 0.07)
+	end
+	local n = if calm then math.ceil(t.n * 0.5) else t.n
+	burst(pos, Styles.cs(c1, c0), n, t.speed, t.size, TEX.sparkle, { lifetime = NumberRange.new(0.4, 0.8), drag = 2 })
 end
 
 -- Pulse that found nothing / missed: dull puff, deflected sparks.

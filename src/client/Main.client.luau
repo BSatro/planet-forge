@@ -54,6 +54,17 @@ GravityController.init({
 	basis = CameraController.getMoveBasis,
 })
 CameraController.init(GravityController)
+-- Flight (Gameplay, 2026-12-02; astronaut EVA tune 2026-12-03, replacing the Jetpack): F toggles fly / walk.
+-- Detaches / re-attaches GravityController through its public API and renders its own chase camera while flying;
+-- isolated so a failure never blocks walking.
+do
+	local ok, err = pcall(function()
+		require(Controllers:WaitForChild("FlightController")).init({ gravity = GravityController, camera = CameraController })
+	end)
+	if not ok then
+		warn("[PF] flight init failed:", err)
+	end
+end
 TravelFX.onArrive = function()
 	GravityController.resetFacing()
 	CameraController.snapBehind()
@@ -66,12 +77,16 @@ game:GetService("Players").LocalPlayer.CharacterAdded:Connect(function()
 end)
 
 -- Environment (client-only visuals). Each is isolated so a visual failure never blocks movement.
-for name, fn in { SpaceBackdrop = SpaceBackdrop.build, StationFX = StationFX.init, TravelFX = TravelFX.init, SkyActivator = SkyActivator.init, PlanetVisuals = PlanetVisualController.init, ReadabilityFX = function()
+for name, fn in { SpaceBackdrop = SpaceBackdrop.build, StationFX = StationFX.init, TravelFX = TravelFX.init, SkyActivator = SkyActivator.init, PlanetVisuals = PlanetVisualController.init, PlanetImpostors = function()
+	require(script.Parent:WaitForChild("Planet"):WaitForChild("PlanetImpostors")).init()
+end, ReadabilityFX = function()
 	require(Environment:WaitForChild("ReadabilityFX")).init()
 end, AmbientAudio = function()
 	require(Environment:WaitForChild("AmbientAudio")).init()
 end, AmbientMeteors = function()
 	require(Environment:WaitForChild("AmbientMeteors")).init()
+end, HubAmbience = function()
+	require(Environment:WaitForChild("HubAmbience")).init()
 end, Store = function()
 	require(script.Parent:WaitForChild("Store"):WaitForChild("StoreEntry")).init()
 end, Footsteps = function()

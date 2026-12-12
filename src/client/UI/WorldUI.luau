@@ -190,7 +190,8 @@ end
 -- planet hover card (desktop pointer)
 local hover: any = {}
 local function buildHover()
-	local card = C.glass({ name = "PlanetHover", variant = "panel", dims = UDim2.fromOffset(250, 0), parent = UIRoot.layer("World") })
+	-- Galactic UI 3.0 (QA D8): cursor-following, so it lives on the Tooltip layer (it never sits under HUD cards)
+	local card = C.glass({ name = "PlanetHover", variant = "panel", dims = UDim2.fromOffset(250, 0), parent = UIRoot.layer("Tooltip") or UIRoot.layer("World") })
 	card.AutomaticSize = Enum.AutomaticSize.Y
 	card.Visible = false
 	C.pad(Sp.m, Sp.l, Sp.m, Sp.l).Parent = card
@@ -246,6 +247,19 @@ local function updateHover()
 	if slotNum and slotNum == UIData.slot() and UIData.onOwnPlanet() then
 		hover.card.Visible = false
 		return
+	end
+	-- QA D8: no world hover while the pointer is over a HUD surface (card, pills, objective, dock)
+	local pg = player:FindFirstChildOfClass("PlayerGui")
+	local hudLayer = UIRoot.layer("Hud")
+	if pg and hudLayer then
+		local m = mouse - GuiService:GetGuiInset()
+		for _, o in pg:GetGuiObjectsAtPosition(m.X, m.Y) do
+			if o:IsDescendantOf(hudLayer) and o.BackgroundTransparency < 0.95 then
+				hover.card.Visible = false
+				lastHoverSlot = nil
+				return
+			end
+		end
 	end
 	if slotModel ~= lastHoverSlot then
 		lastHoverSlot = slotModel

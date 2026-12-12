@@ -108,7 +108,8 @@ local function refresh()
 		b:setEnabled(not info.own and wait <= 0, if info.own then "Your own planet" else nil)
 	end
 	ui.reactNote.Text = if info.own then "Other explorers can react to your planet from here or when visiting." elseif wait > 0 then string.format("Take a look… reactions unlock in %d s", math.ceil(wait)) else "One reaction per planet per server session — you can change it."
-	ui.visit.Instance.Visible = not info.own and PlanetInfo.currentSlot() ~= info.slot
+	-- Visit only while the owner is online (an owned slot = owner on this server) and not already there
+	ui.visit.Instance.Visible = not info.own and info.ownerName ~= nil and info.ownerName ~= "" and PlanetInfo.currentSlot() ~= info.slot
 end
 
 function Showcase._react(kind: string)
@@ -135,9 +136,9 @@ function Showcase._visit()
 	end
 	Showcase.close()
 	task.spawn(function()
-		local ok, code = PlanetInfo.visit(slot)
+		local ok, code, data = PlanetInfo.visit(slot)
 		if not ok then
-			UIRoot.toast("Visit: " .. PlanetInfo.reasonText(code), "info", "travel")
+			UIRoot.toast("Visit: " .. PlanetInfo.visitText(code, data), "info", "travel")
 		end
 	end)
 end
@@ -212,8 +213,59 @@ function Showcase.close()
 	ui.root.Visible = false
 end
 
+-- Station PLANET HOLOGRAM (Showcase district): clicking / tapping a small holo planet opens its showcase, which
+-- offers "Visit this planet" when the owner is online (Friend Planet Visits, 2026-12-02).
+local function hookHologram()
+	local UserInputService = game:GetService("UserInputService")
+	local orbit: Instance? = nil
+	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
+		if processed or current ~= nil then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+		-- the holo planets are decorative (CanQuery = false), so pick the one drawn nearest to the click/tap
+		if not (orbit and orbit.Parent) then
+			local holo = workspace:FindFirstChild("PlanetHologram", true)
+			orbit = holo and holo:FindFirstChild("HoloPlanets")
+			if not orbit then
+				return
+			end
+		end
+		local slot, best = nil, math.huge
+		for _, part in orbit:GetChildren() do
+			local s = part:GetAttribute("PFSlot")
+			if part:IsA("BasePart") and type(s) == "number" then
+				local dist = (cam.CFrame.Position - part.Position).Magnitude
+				local v, onScreen = cam:WorldToScreenPoint(part.Position) -- same space as input.Position (no top-bar inset)
+				if onScreen and dist < 140 then
+					local px = (Vector2.new(v.X, v.Y) - Vector2.new(input.Position.X, input.Position.Y)).Magnitude
+					local reach = math.max(22, part.Size.X * 0.5 / math.max(dist, 1) * cam.ViewportSize.Y / (2 * math.tan(math.rad(cam.FieldOfView) / 2)) + 8)
+					if px <= reach and dist < best then
+						slot, best = s, dist -- several under the cursor (ring seen edge-on): the front-most one
+					end
+				end
+			end
+		end
+		if slot then
+			local info = PlanetInfo.get(slot)
+			if info and info.ownerName and info.ownerName ~= "" then
+				Showcase.open(slot)
+			else
+				UIRoot.toast(string.format("PLANET %02d is unclaimed.", slot), "info", "planet")
+			end
+		end
+	end)
+end
+
 function Showcase.init(d: any?)
 	deps = d or {}
+	pcall(hookHologram)
 	build()
 	player:GetAttributeChangedSignal("PFInRiftLocal"):Connect(function()
 		if player:GetAttribute("PFInRiftLocal") == true then

@@ -1,9 +1,12 @@
 --!strict
 -- CharacterService — owner: Developer A. Server-authoritative character lifecycle:
---   * owns spawning (Players.CharacterAutoLoads = false), places characters at their spawn target
+--   * owns spawning (Players.CharacterAutoLoads = false). Planet-first (2026-11-27): every (re)spawn lands on the
+--     player's OWN planet (PlanetSlotService slot, SpawnPoint = SpawnLocation used as Player.RespawnLocation);
+--     THE FORGE hub is only the fallback for a player without a slot. Deterministic: slot -> getPlanetSpawn(slot).
 --   * respawn after death (any cause) exactly once per character
 --   * recovery: characters in deep space (no gravity field) for RECOVER_AFTER seconds, NaN positions,
---     or below the safety floor are moved back to their spawn target
+--     or below the safety floor are moved back to their spawn target (= the world they are in: the last warp
+--     destination, else their home planet). Character_Recover "recover" uses the same target.
 --   * warp pads (distance polled, no Touched dependency)
 --   * remotes Travel_Warp and Character_Recover (INTERFACES.md v1.1). PROTOTYPE net layer:
 --     validation + per-player cooldown inline here; replaced by Net/RemoteGuard in M0.
@@ -11,11 +14,15 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
 local GravityFields = require(ReplicatedStorage.PF_Shared.Gravity.GravityFields)
+local Signal = require(ReplicatedStorage.PF_Shared.Util.Signal)
 
 local CharacterService = {}
+-- (player, destination "station" | slot) after a WarpTo placed the character (2026-11-30: quest metric "hub")
+CharacterService.Warped = Signal.new()
 
 local RECOVER_AFTER = 2.5 -- seconds in space before forced recovery
 local POLL_INTERVAL = 0.25
@@ -25,6 +32,7 @@ local PAD_HEIGHT = 7
 local WARP_COOLDOWN = 2
 local REQUEST_COOLDOWN = 1
 local WARP_OUT_TIME = 0.35 -- client fades out during this window, then the character is moved once
+local HOME_SLOT_WAIT = 5 -- first spawn waits this long for the slot ProfileService assigns on join (normally 1-2 frames)
 
 type SpawnTarget = "station" | number
 
@@ -96,6 +104,52 @@ local function targetCFrame(target: SpawnTarget, fromSlot: number?): CFrame
 		return WorldLayout.getStationSpawn()
 	end
 	return WorldLayout.getPlanetSpawn(target :: number)
+end
+
+-- Lazy: PlanetSlotService boots after this service (Main ORDER), so it is required on first use.
+local slotService: any = nil
+local function ownSlot(player: Player): number?
+	if not slotService then
+		local ok, mod = pcall(require, script.Parent.PlanetSlotService)
+		if not ok then
+			return nil
+		end
+		slotService = mod
+	end
+	local ok, slot = pcall(function()
+		return slotService:GetSlot(player)
+	end)
+	return if ok and WorldLayout.isActiveSlot(slot) then slot else nil
+end
+
+
+-- Where a (re)spawn lands: the player's own planet; THE FORGE hub only when the player has no slot.
+local function homeTarget(player: Player): SpawnTarget
+	return ownSlot(player) or "station"
+end
+
+-- The SpawnLocation LoadCharacter starts from for `target` (PlaceCharacter still sets the exact CFrame).
+local function spawnLocationFor(target: SpawnTarget): SpawnLocation?
+	local world = Workspace:FindFirstChild("PF_World")
+	local sp: Instance? = nil
+	if world and target == "station" then
+		local station = world:FindFirstChild("Station")
+		local plaza = station and station:FindFirstChild("Plaza")
+		sp = plaza and plaza:FindFirstChild("PF_StationSpawn")
+	elseif world then
+		local planets = world:FindFirstChild("Planets")
+		local slotModel = planets and planets:FindFirstChild("Slot_" .. tostring(target))
+		sp = slotModel and slotModel:FindFirstChild("SpawnPoint")
+	end
+	return if sp and sp:IsA("SpawnLocation") then sp else nil
+end
+
+local function loadCharacterAt(player: Player, target: SpawnTarget)
+	local sp = spawnLocationFor(target)
+	if sp then
+		player.RespawnLocation = sp
+	end
+	player:LoadCharacter()
 end
 
 local function getRoot(player: Player): BasePart?
@@ -184,6 +238,11 @@ end
 
 -- Teleport network: fade-out on the client, ONE CFrame move, arrival FX for everyone nearby.
 -- Returns immediately; the move happens WARP_OUT_TIME later if the character is still valid.
+function CharacterService:IsWarping(player: Player): boolean
+	local st = states[player]
+	return st ~= nil and st.warping == true
+end
+
 function CharacterService:WarpTo(player: Player, destination: SpawnTarget, fromSlot: number?): string
 	if destination ~= "station" and not WorldLayout.isActiveSlot(destination) then
 		return "NOT_FOUND"
@@ -216,6 +275,7 @@ function CharacterService:WarpTo(player: Player, destination: SpawnTarget, fromS
 			if r then
 				fireFx({ fxId = "warp_arrive", position = r.Position })
 			end
+			CharacterService.Warped:Fire(player, destination)
 		end
 		remotes.Travel_Transition:FireClient(player, { phase = "in", destination = destination })
 	end)
@@ -230,7 +290,7 @@ local function scheduleRespawn(player: Player, char: Model)
 	st.respawnScheduledFor = char
 	task.delay(Players.RespawnTime, function()
 		if player.Parent == Players and player.Character == char then
-			player:LoadCharacter()
+			loadCharacterAt(player, homeTarget(player))
 		end
 	end)
 end
@@ -240,7 +300,7 @@ local function respawnNow(player: Player)
 	if st then
 		st.respawnScheduledFor = player.Character
 	end
-	player:LoadCharacter()
+	loadCharacterAt(player, homeTarget(player))
 end
 
 local function onCharacterAdded(player: Player, char: Model)
@@ -257,6 +317,8 @@ local function onCharacterAdded(player: Player, char: Model)
 	if override then
 		CharacterService:PlaceAt(player, override)
 	else
+		-- a new character always starts at home (own planet, hub fallback); later recoveries use the world it is in
+		st.spawnTarget = homeTarget(player)
 		CharacterService:PlaceCharacter(player, st.spawnTarget)
 	end
 	humanoid.Died:Connect(function()
@@ -289,7 +351,19 @@ local function onPlayerAdded(player: Player)
 	if player.Character then
 		task.spawn(onCharacterAdded, player, player.Character)
 	else
-		player:LoadCharacter()
+		-- planet-first: wait briefly for the slot ProfileService assigns on join (its PlayerAdded handler runs after
+		-- this one), so the first character loads on the player's own planet instead of flashing at the hub
+		task.spawn(function()
+			local t0 = os.clock()
+			while not ownSlot(player) and os.clock() - t0 < HOME_SLOT_WAIT and player.Parent == Players do
+				task.wait(0.1)
+			end
+			if player.Parent ~= Players or states[player] ~= st or player.Character then
+				return
+			end
+			st.spawnTarget = homeTarget(player)
+			loadCharacterAt(player, st.spawnTarget)
+		end)
 	end
 end
 
@@ -318,6 +392,13 @@ local function poll()
 			else
 				CharacterService:PlaceCharacter(player, st.spawnTarget)
 			end
+			continue
+		end
+		-- Flight (2026-12-02, EVA tune 2026-12-03): a flying player moves freely (also through deep space): no space
+		-- recovery and no warp-pad triggers until they land (FlightController sets PF_Flying, server-authored; F in
+		-- deep space drops to walk mode, so recovery applies again)
+		if player:GetAttribute("PF_Flying") == true then
+			st.spaceSince = nil
 			continue
 		end
 		local sample = GravityFields.sample(fields, pos)
@@ -382,10 +463,8 @@ function CharacterService:Start()
 		st.lastRequestAt = now()
 		local dest = payload.destination
 		if dest == "home" then
-			-- QA-2026-11-21: "home" used to mean slot 1 for everyone (prototype). Resolve the player's own slot;
-			-- lazy require: PlanetSlotService boots after this service.
-			local okS, PlanetSlotService = pcall(require, script.Parent.PlanetSlotService)
-			local own = okS and (PlanetSlotService :: any):GetSlot(player) or nil
+			-- QA-2026-11-21: "home" used to mean slot 1 for everyone (prototype). Resolve the player's own slot.
+			local own = ownSlot(player)
 			if not own then
 				reply(player, payload.requestId, false, "NO_PLANET")
 				return
@@ -394,6 +473,12 @@ function CharacterService:Start()
 		end
 		if dest ~= "station" and not WorldLayout.isActiveSlot(dest) then
 			reply(player, payload.requestId, false, "INVALID_PAYLOAD")
+			return
+		end
+		-- Friend Planet Visits (2026-12-02): another player's planet is reached only through Planet_Visit
+		-- (friends / same server, host on their planet, 60 s cooldown, read-only); Travel_Warp is own planet / station
+		if dest ~= "station" and dest ~= ownSlot(player) then
+			reply(player, payload.requestId, false, "USE_PLANET_VISIT")
 			return
 		end
 		local code = CharacterService:WarpTo(player, dest)
@@ -440,6 +525,11 @@ end
 function CharacterService:GetSpawnTarget(player: Player): SpawnTarget?
 	local st = states[player]
 	return st and st.spawnTarget
+end
+
+-- Where this player's next (re)spawn lands: own planet slot, or "station" (hub) without a slot.
+function CharacterService:GetHomeTarget(player: Player): SpawnTarget
+	return homeTarget(player)
 end
 
 return CharacterService

@@ -17,6 +17,7 @@ local Motion = require(Kit.Motion)
 local Prefs = require(Kit.Prefs)
 local UIRoot = require(script.Parent.UIRoot)
 local UIData = require(script.Parent.UIData)
+local Presenter = require(script.Parent.Presenter) -- Galactic UI 3.1: one reward moment at a time
 local Shared = ReplicatedStorage.PF_Shared
 local FormationRegistry = require(Shared.Evolution.FormationRegistry)
 local EvolutionConfig = require(Shared.Config.EvolutionConfig)
@@ -92,6 +93,8 @@ local function close()
 				task.delay(0.3, function()
 					Screen.show(nxt)
 				end)
+			else
+				Presenter.finish("evolution") -- held toasts / ForgeBot lines follow now
 			end
 		end
 	end)
@@ -103,6 +106,7 @@ function Screen.show(t: any)
 		return
 	end
 	showing = true
+	Presenter.begin("evolution", { holdBot = true, timeout = 120 })
 	UIRoot.close()
 	UIRoot.setHudHidden("evolution", true)
 	local stageTo = t.stageTo or 0
@@ -286,6 +290,9 @@ function Screen.init(d: any)
 		payload.slot = ev.slot
 		local stageUp = (t.stageTo or 0) > (t.stageFrom or 0)
 		if stageUp or t.kind == "branch" then
+			-- Galactic UI 3.1: the evolution moment owns the screen from the event on (the in-world cinematic, then
+			-- this card): quest toasts and ForgeBot lines wait until Continue instead of landing on top of it
+			Presenter.begin("evolution", { holdBot = true, timeout = 120 })
 			-- let the in-world cinematic (PlanetVisualController) play first
 			local wait = if Prefs.reducedMotion() then 0.8 else 3.2
 			task.delay(wait, function()
@@ -293,7 +300,11 @@ function Screen.init(d: any)
 			end)
 		elseif t.formations and #t.formations > 0 then
 			task.delay(0.6, function()
-				Screen.discovery(payload)
+				-- one announcement per transformation: TransformationFX's "NEW FORMATION UNLOCKED" pill (with Skip)
+				-- usually claims it first; this card only shows when that pill did not
+				if t.id == nil or Presenter.claim("formation:" .. tostring(t.id)) then
+					Screen.discovery(payload)
+				end
 			end)
 		end
 	end)

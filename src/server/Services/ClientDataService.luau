@@ -27,6 +27,7 @@ local PlanetSlotService = require(script.Parent.PlanetSlotService)
 local EconomyService = require(script.Parent.EconomyService)
 local MonetizationData = require(script.Parent.Parent.Monetization.MonetizationData)
 local QuestRules = require(Shared.Quests.QuestRules)
+local LoginStreak = require(Shared.Quests.LoginStreak)
 
 local ClientDataService = {}
 
@@ -141,6 +142,7 @@ function ClientDataService:BuildSnapshot(player: Player): any
 		expeditions = { totalCompleted = d.expeditions.totalCompleted, recent = recent },
 		stats = table.clone(d.stats),
 		quests = QuestRules.view(d.quests, os.time()), -- daily/weekly quests view (INTERFACES §11), never the raw state
+		login = LoginStreak.view(d.login, os.time()), -- daily login streak view (2026-11-30)
 		lastSaveAt = d.lastSaveAt,
 		loginCount = d.loginCount, -- read-only (First 10 Minutes 2.0: the welcome intro plays in the first session only)
 	}

@@ -13,6 +13,10 @@
 --           grant {section,id,amount} | xp {amount} | setlevel {level} | harvest {materialId,multiplier?}
 --           sell {materialId,amount} | upgrade {upgradeId} | dna {paramId,value} | branch {branchId}
 --           unlock {section,id} | discover {id} | failnext {count}  (mock store only)
+--           colony | colonyadvance | colonystage {stage} | colonydamage {amount, env?, ownerUserId?} | warzone {on, slot?}
+--           (the planet's colony, SettlementService 2026-12-09; replaced the structure commands)
+--           protection {clear?, seconds?}   base protection state; clear = end newbie + timed protection, seconds =
+--           grant (ProtectionService 2026-12-07)
 
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -29,6 +33,8 @@ local InventoryService = require(script.Parent.InventoryService)
 local PlanetDataService = require(script.Parent.PlanetDataService)
 local ClientDataService = require(script.Parent.ClientDataService)
 local EvolutionService = require(script.Parent.EvolutionService)
+local SettlementService = require(script.Parent.SettlementService)
+local ProtectionService = require(script.Parent.ProtectionService)
 
 local DevCommandService = {}
 
@@ -187,6 +193,55 @@ end
 
 COMMANDS.planet = function(player)
 	return true, "OK", PlanetDataService:GetPlanetState(player)
+end
+
+-- The colony (SettlementService). colonystage: jump to a stage (no cost, no DNA check). colonydamage: the caller is the
+-- attacker of ownerUserId's colony (own colony answers OWN_COLONY) unless env = true (environment damage to the
+-- caller's own colony); both need a war zone or an unprotected owner (ProtectionService).
+COMMANDS.colony = function(player)
+	return true, "OK", SettlementService:GetColony(player)
+end
+
+COMMANDS.colonyadvance = function(player)
+	return SettlementService:Advance(player)
+end
+
+COMMANDS.colonystage = function(player, args)
+	return SettlementService:SetStage(player, arg(args, "stage"), "dev")
+end
+
+COMMANDS.colonydamage = function(player, args)
+	if arg(args, "env") == true then
+		return SettlementService:DamageColony(nil, player, arg(args, "amount"), "dev")
+	end
+	return SettlementService:DamageColony(player, arg(args, "ownerUserId") or player.UserId, arg(args, "amount"), "dev")
+end
+
+COMMANDS.warzone = function(player, args)
+	local slot = arg(args, "slot") or PlanetSlotService:GetSlot(player)
+	if not RemoteGuard.isInt(slot, 1, 8) then
+		return false, "NO_SLOT"
+	end
+	SettlementService:SetWarZone(slot, arg(args, "on") ~= false)
+	return true, "OK", { slot = slot, warZone = SettlementService:IsWarZone(slot) }
+end
+
+-- Base protection (ProtectionService): clear = no newbie shield and no timed protection; seconds = grant
+COMMANDS.protection = function(player, args)
+	if arg(args, "clear") == true then
+		local d = ProfileService:GetData(player)
+		if d and d.protection then
+			d.protection.protectionUntil, d.protection.newbieUntil = 0, 0
+		end
+	end
+	local seconds = arg(args, "seconds")
+	if seconds ~= nil then
+		if not RemoteGuard.isPositiveInt(seconds, 3600) then
+			return false, "INVALID_AMOUNT"
+		end
+		ProtectionService:ActivateProtection(player, seconds)
+	end
+	return true, "OK", ProtectionService:GetView(player)
 end
 
 COMMANDS.failnext = function(_player, args)

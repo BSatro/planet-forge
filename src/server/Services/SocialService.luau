@@ -1,13 +1,20 @@
 --!strict
 -- SocialService — owner: Live Gameplay. Lightweight social layer (no trading):
 --   * visits: player-initiated warp to another player's planet (CharacterService:WarpTo; never forced)
+--   * Friend Planet Visits (2026-12-02): Planet_Visit {targetUserId | targetSlot} / {action = "return"} — the
+--     host must be online, on their planet, friends or in this server; 60 s cooldown; the visitor is READ-ONLY
+--     while on another player's planet (RemoteGuard gate, NetConfig.VISIT_BLOCKED -> "VISITING"); "Return" warps
+--     back to the visitor's own planet (if they left from it) or the station; host leaving sends visitors back
 --   * presence: who is visiting which planet (1 Hz), owner + visitor notifications (throttled)
 --   * reactions: Stellar / Wow / Inspiring on other players' planets with abuse protection (SocialRules)
 --   * showcase tokens: a showcase view held for a few seconds counts as "viewing" a planet for reactions
 -- Public planet data (owner, stage, branch, formations) is already published by PlanetVisualPublisher as slot
 -- attributes; nothing private is exposed, nothing is persisted (session-only counts, see INTERFACES §9).
 -- Remotes: Social_Action {requestId, action = "react"|"showcase"|"visit"|"mine", slot?, kind?} -> Action_Result;
---          Social_Notify (server -> client). Replication: ReplicatedStorage.PF_Social/Slot_<n> attributes.
+--          Planet_Visit {requestId, targetUserId? | targetSlot? | action = "return"} -> Action_Result
+--            OK data {slot, host, friend, arrival: CFrame, returnTo, readOnly = true}
+--          Social_Notify (server -> client): kinds "visitor" {name, slot, friend, count}, "visiting", "reaction",
+--            "visit" {active, slot?, host?, returnTo?, reason?}. Replication: ReplicatedStorage.PF_Social/Slot_<n>.
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -19,6 +26,8 @@ local EventConfig = require(Shared.Events.EventConfig)
 local WorldLayout = require(Shared.Config.WorldLayout)
 local Server = script.Parent.Parent
 local SocialRules = require(Server.Events.SocialRules)
+local VisitRules = require(Server.Events.VisitRules)
+local NetConfig = require(Server.Config.NetConfig)
 local RemoteGuard = require(Server.Net.RemoteGuard)
 local ProfileService = require(script.Parent.ProfileService)
 local PlanetSlotService = require(script.Parent.PlanetSlotService)
@@ -40,6 +49,11 @@ local lastOwnerNotify: { [number]: number } = {}
 local lastVisitorNotify: { [string]: number } = {}
 local lastVisit: { [Player]: number } = {}
 local sessionOverride: { [Player]: number } = {} -- Studio hook only
+-- Friend Planet Visits: active visits (visitor -> record), friendship cache, Studio-only simulated hosts
+type VisitRecord = { slot: number, hostId: number, hostName: string, returnTo: any, at: number }
+local visits: { [Player]: VisitRecord } = {}
+local friendCache: { [string]: boolean } = {}
+local fakeHosts: { [number]: any } = {} -- Studio hook only: slot -> { UserId, DisplayName, onPlanet, inRift, friends }
 
 local function now(): number
 	return Workspace:GetServerTimeNow()
@@ -94,6 +108,125 @@ local function sessionSeconds(p: Player): number
 end
 
 ----------------------------------------------------------------------------------------------------
+-- Friend Planet Visits helpers
+local function currentSlot(p: Player): number?
+	local c = p.Character
+	local r = c and c:FindFirstChild("HumanoidRootPart") :: BasePart?
+	return if r then slotAt(r.Position) else nil
+end
+
+local function slotHost(slot: number): any
+	return PlanetSlotService:GetOwner(slot) or fakeHosts[slot]
+end
+
+-- The other player's planet this player is standing on (nil on their own planet, the station or unowned slots).
+local function foreignSlot(p: Player): number?
+	local slot = currentSlot(p)
+	local host = slot and slotHost(slot)
+	return if host and host ~= p then slot else nil
+end
+
+local function isFriend(p: Player, userId: number): boolean
+	if userId <= 0 then
+		return false
+	end
+	local key = p.UserId .. ":" .. userId
+	if friendCache[key] == nil then
+		local ok, res = pcall(p.IsFriendsWith, p, userId)
+		friendCache[key] = ok and res == true
+	end
+	return friendCache[key]
+end
+
+-- Host info for VisitRules from a payload (targetUserId or targetSlot). nil = neither given / malformed.
+local function resolveHost(p: Player, payload: any): any
+	local target: any = nil
+	if type(payload.targetUserId) == "number" and payload.targetUserId % 1 == 0 then
+		target = Players:GetPlayerByUserId(payload.targetUserId)
+		if not target then
+			for _, f in fakeHosts do
+				if f.UserId == payload.targetUserId then
+					target = f
+				end
+			end
+		end
+		if not target then
+			return { userId = payload.targetUserId, online = false }
+		end
+	elseif payload.targetSlot ~= nil then
+		if not validSlot(payload.targetSlot) then
+			return nil
+		end
+		target = slotHost(payload.targetSlot)
+		if not target then
+			return { online = false, slot = payload.targetSlot }
+		end
+	else
+		return nil
+	end
+	if typeof(target) == "Instance" then
+		local h = target :: Player
+		local slot = PlanetSlotService:GetSlot(h)
+		return {
+			player = h,
+			userId = h.UserId,
+			name = h.DisplayName,
+			online = h.Parent == Players,
+			slot = slot,
+			activeSlot = slot ~= nil and WorldLayout.isActiveSlot(slot),
+			onPlanet = slot ~= nil and currentSlot(h) == slot,
+			inRift = inRift(h),
+			friends = h ~= p and isFriend(p, h.UserId),
+			sameServer = true, -- a target that resolves here is in this server session
+		}
+	end
+	local slot = nil
+	for s, f in fakeHosts do
+		if f == target then
+			slot = s
+		end
+	end
+	return {
+		userId = target.UserId,
+		name = target.DisplayName,
+		online = true,
+		slot = slot,
+		activeSlot = slot ~= nil and WorldLayout.isActiveSlot(slot),
+		onPlanet = target.onPlanet ~= false,
+		inRift = target.inRift == true,
+		friends = target.friends == true,
+		sameServer = true,
+	}
+end
+
+local function countVisitors(slot: number): number
+	local n = 0
+	for v, rec in visits do
+		if rec.slot == slot or presence[v] == slot then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function notifyHost(owner: Player, visitorName: string, visitorId: number, slot: number, friend: boolean)
+	local key = visitorId .. ":" .. owner.UserId
+	local t = now()
+	if lastVisitorNotify[key] and t - lastVisitorNotify[key] < S.visitorNotifyInterval then
+		return
+	end
+	lastVisitorNotify[key] = t
+	send(owner, "visitor", { name = visitorName, slot = slot, friend = friend, count = math.max(1, countVisitors(slot)) })
+end
+
+local function endVisit(p: Player, reason: string)
+	if visits[p] then
+		visits[p] = nil
+		send(p, "visit", { active = false, reason = reason })
+	end
+end
+
+----------------------------------------------------------------------------------------------------
 -- presence (who is visiting which planet)
 local function presenceTick()
 	local visitors: { [number]: { string } } = {}
@@ -111,14 +244,14 @@ local function presenceTick()
 		if visiting ~= prev then
 			presence[p] = visiting :: any
 			if visiting and owner then
-				local key = p.UserId .. ":" .. owner.UserId
-				local t = now()
-				if not lastVisitorNotify[key] or t - lastVisitorNotify[key] >= S.visitorNotifyInterval then
-					lastVisitorNotify[key] = t
-					send(owner, "visitor", { name = p.DisplayName, slot = visiting })
-				end
+				notifyHost(owner, p.DisplayName, p.UserId, visiting, isFriend(p, owner.UserId))
 				send(p, "visiting", { slot = visiting, owner = owner.DisplayName })
 			end
+		end
+		-- a visit ends once the visitor is no longer on the host planet (after the arrival grace)
+		local rec = visits[p]
+		if rec and now() - rec.at > S.visitArrivalGrace and currentSlot(p) ~= rec.slot and not CharacterService:IsWarping(p) then
+			endVisit(p, "left")
 		end
 	end
 	for slot, node in nodes do
@@ -170,27 +303,92 @@ function SocialService:Showcase(p: Player, slot: any): (boolean, string, any?)
 	return true, "OK", { counts = SocialRules.countsFor(st, owner.UserId), mine = mine, own = owner == p }
 end
 
+-- Social_Action "visit" (Social panel / Showcase): the same rules as Planet_Visit.
 function SocialService:Visit(p: Player, slot: any): (boolean, string, any?)
 	if not validSlot(slot) then
 		return false, "INVALID_PAYLOAD", nil
 	end
-	if not PlanetSlotService:GetOwner(slot) then
-		return false, "NO_OWNER", nil
+	return SocialService:PlanetVisit(p, { targetSlot = slot })
+end
+
+-- Friend Planet Visits. Authorisation and the arrival point are decided here only.
+function SocialService:PlanetVisit(p: Player, payload: any): (boolean, string, any?)
+	if payload.action == "return" then
+		return SocialService:ReturnHome(p)
+	elseif payload.action ~= nil and payload.action ~= "visit" then
+		return false, "INVALID_PAYLOAD", nil
 	end
-	if inRift(p) then
-		return false, "IN_RIFT", nil
+	local host = resolveHost(p, payload)
+	if not host then
+		return false, "INVALID_PAYLOAD", nil
 	end
 	local okH, operating = pcall(HarvestService.IsOperating, HarvestService, p)
-	if okH and operating then
-		return false, "HARVESTING", nil
+	local here = currentSlot(p)
+	local req = {
+		userId = p.UserId,
+		inRift = inRift(p),
+		harvesting = okH and operating == true,
+		warping = CharacterService:IsWarping(p),
+		currentSlot = here,
+		lastVisitAt = lastVisit[p],
+	}
+	local ok, code, info = VisitRules.check(req, host, now(), S.planetVisitCooldown)
+	if not ok then
+		return false, code, info
 	end
-	local t = now()
-	if lastVisit[p] and t - lastVisit[p] < S.visitCooldown then
-		return false, "COOLDOWN", nil
+	local ownSlot = PlanetSlotService:GetSlot(p)
+	-- hopping from one visit to the next keeps the original way home
+	local returnTo = if visits[p] then visits[p].returnTo else VisitRules.returnTarget(ownSlot, here)
+	local wcode = CharacterService:WarpTo(p, host.slot, ownSlot)
+	if wcode ~= "OK" then
+		return false, wcode, nil
 	end
-	lastVisit[p] = t
-	local code = CharacterService:WarpTo(p, slot)
-	return code == "OK", code, nil
+	lastVisit[p] = now()
+	visits[p] = { slot = host.slot, hostId = host.userId, hostName = host.name, returnTo = returnTo, at = now() }
+	send(p, "visit", { active = true, slot = host.slot, host = host.name, returnTo = returnTo, friend = host.friends })
+	if host.player then
+		notifyHost(host.player, p.DisplayName, p.UserId, host.slot, host.friends)
+	end
+	return true, "OK", { slot = host.slot, host = host.name, friend = host.friends, arrival = WorldLayout.getPlanetSpawn(host.slot), returnTo = returnTo, readOnly = true }
+end
+
+-- "Return": back to the planet the visitor left (if it was their own) or the station.
+function SocialService:ReturnHome(p: Player): (boolean, string, any?)
+	local rec = visits[p]
+	if not rec and not foreignSlot(p) then
+		return false, "NOT_VISITING", nil
+	end
+	local dest = if rec then rec.returnTo else (PlanetSlotService:GetSlot(p) or "station")
+	if type(dest) == "number" and PlanetSlotService:GetSlot(p) ~= dest then
+		dest = PlanetSlotService:GetSlot(p) or "station"
+	end
+	local code = CharacterService:WarpTo(p, dest, rec and rec.slot)
+	if code ~= "OK" then
+		return false, code, nil
+	end
+	endVisit(p, "returned")
+	return true, "OK", { destination = dest }
+end
+
+-- Read-only: on another player's planet (or inside an active visit) — used by the RemoteGuard gate.
+function SocialService:IsVisiting(p: Player): boolean
+	return visits[p] ~= nil or foreignSlot(p) ~= nil
+end
+
+function SocialService:GetVisit(p: Player): VisitRecord?
+	return visits[p]
+end
+
+-- The host left / lost the planet: every visitor of that planet is sent back.
+local function hostLeft(slot: number)
+	for v, rec in table.clone(visits) do
+		if rec.slot == slot then
+			endVisit(v, "host_left")
+			if v.Parent == Players then
+				CharacterService:WarpTo(v, rec.returnTo, slot)
+			end
+		end
+	end
 end
 
 function SocialService:GetCounts(slot: number): any
@@ -229,7 +427,14 @@ function SocialService:Start()
 	Players.PlayerRemoving:Connect(function(p: Player)
 		SocialRules.forgetOwner(st, p.UserId)
 		joinedAt[p], viewing[p], presence[p], lastVisit[p], sessionOverride[p] = nil, nil, nil, nil, nil
+		visits[p] = nil
 		lastOwnerNotify[p.UserId] = nil
+		for key in table.clone(friendCache) do
+			local a, b = string.match(key, "^(%d+):(%d+)$")
+			if a == tostring(p.UserId) or b == tostring(p.UserId) then
+				friendCache[key] = nil
+			end
+		end
 		-- visitor-notification throttles involving this player (as visitor or as owner)
 		local id = tostring(p.UserId)
 		for key in table.clone(lastVisitorNotify) do
@@ -245,6 +450,27 @@ function SocialService:Start()
 	end)
 	PlanetSlotService.SlotReleased:Connect(function(_p: Player, slot: number)
 		task.defer(publish, slot)
+		hostLeft(slot)
+	end)
+	-- travelling anywhere else ends a visit
+	CharacterService.Warped:Connect(function(p: Player, destination: any)
+		local rec = visits[p]
+		if rec and destination ~= rec.slot then
+			endVisit(p, "travelled")
+		end
+	end)
+	-- read-only visits: player actions that change planets or the economy are refused while visiting
+	RemoteGuard.setGate(function(p: Player, remoteName: string): string?
+		if NetConfig.VISIT_BLOCKED[remoteName] and SocialService:IsVisiting(p) then
+			return "VISITING"
+		end
+		return nil
+	end)
+	RemoteGuard.bind("Planet_Visit", function(p: Player, payload: any)
+		if not ProfileService:IsReady(p) then
+			return false, "NOT_READY"
+		end
+		return SocialService:PlanetVisit(p, payload)
 	end)
 	RemoteGuard.bind("Social_Action", function(p: Player, payload: any)
 		if not ProfileService:IsReady(p) then
@@ -308,6 +534,31 @@ function SocialService:Start()
 				return out
 			elseif cmd == "rules" then
 				return st
+			elseif cmd == "fake_host" then
+				-- simulated host (Studio Play has one real player): a = slot, b = { onPlanet?, inRift?, friends? } or nil to clear
+				if b == nil then
+					fakeHosts[a] = nil
+				else
+					fakeHosts[a] = { UserId = -100 - a, DisplayName = "Test Host " .. a, onPlanet = b.onPlanet, inRift = b.inRift, friends = b.friends }
+				end
+				return true
+			elseif cmd == "fake_host_leave" then
+				fakeHosts[a] = nil
+				hostLeft(a)
+				return true
+			elseif cmd == "fake_visitor" and p then
+				-- a simulated visitor arriving on the real player's planet: the host notification path
+				local slot = PlanetSlotService:GetSlot(p)
+				lastVisitorNotify[tostring(-7) .. ":" .. p.UserId] = nil
+				notifyHost(p, b or "Test Visitor", -7, slot or 0, c == true)
+				return slot
+			elseif cmd == "planet_visit" and p then
+				return table.pack(SocialService:PlanetVisit(p, b or {}))
+			elseif cmd == "visit_state" and p then
+				return { visiting = SocialService:IsVisiting(p), visit = visits[p], here = currentSlot(p), own = PlanetSlotService:GetSlot(p), lastVisit = lastVisit[p] }
+			elseif cmd == "visit_cooldown" and p then
+				lastVisit[p] = if b then now() - b else nil
+				return true
 			end
 			return nil
 		end

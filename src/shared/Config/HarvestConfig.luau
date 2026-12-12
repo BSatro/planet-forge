@@ -358,6 +358,14 @@ HarvestConfig.ACTIVE_EVENT = nil :: string?
 HarvestConfig.UPGRADE_HOOKS = {
 	LockAssist = { upgradeId = "HarvesterLockAssist", coneBonusDegPerLevel = 0.4 },
 }
-HarvestConfig.COOP = { ENABLED = false, WINDOW = 0.6, MAX_PARTICIPANTS = 4 }
+-- Co-op Harvest Session (2026-12-01): every player operating the same slot's harvester shares ONE meteor
+-- stream; a capture removes the meteor for everyone, only the shooter is rewarded.
+-- 2026-12-02 (owner decision, Friend Planet Visits): visits are fully read-only, so co-op harvesting is OFF —
+-- only a planet's owner operates its harvester. The shared-stream code stays (HarvestSessionCore `coop` option).
+HarvestConfig.COOP = { ENABLED = false, MAX_PARTICIPANTS = 4, CREW_INTERVAL = 0.5 }
+-- Sync bonus: captures by two or more different players whose fireTimes are within this many seconds of
+-- each other each get COOP_SYNC_MULTIPLIER on that capture's yield (the earlier one as a top-up).
+HarvestConfig.COOP_SYNC_WINDOW = 1.5
+HarvestConfig.COOP_SYNC_MULTIPLIER = 1.25
 
 return HarvestConfig

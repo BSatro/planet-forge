@@ -12,6 +12,11 @@
 --   * exit -> dormant: re-entering within SPAWN.DORMANT_TTL resumes the SAME stream (no re-rolls for rares)
 --   * split meteors: fragments are issued with their parent; capturing the parent first cancels them
 --   * focus stacks (miss recovery) and capture bookkeeping
+--   * co-op (2026-12-01): sessions operating the SAME slot share one stream. The first session hosts it
+--     (spawns); others alias its tables (meteors / issued / claimed / children / spawnTimes / recentKinds /
+--     syncLog) and get every issued spec in their own outbox. A capture by anyone claims + removes the meteor
+--     for all (peers get the ids via TakeRemoved). Reload, charge, focus, capture cap and shot verification
+--     stay per key. Sync bonus: captures by different keys within COOP_SYNC_WINDOW (fireTimes) are flagged.
 -- It never grants rewards; HarvestService does that through EconomyService, then calls :Settle (or :Unclaim
 -- when the reward failed).
 
@@ -41,6 +46,7 @@ function Core.new(opts: any?)
 		layoutFor = o.layoutFor or HarvestLayout.forSlot,
 		nextId = 1000 + math.floor((o.seed or 0) % 1000),
 		eventId = o.eventId,
+		coop = if o.coop ~= nil then o.coop == true else HarvestConfig.COOP.ENABLED, -- shared per-slot streams
 	}, Core)
 end
 
@@ -83,6 +89,66 @@ function Core:_issue(s: any, spec: any)
 	s.issued[spec.id] = retainUntil(spec)
 	s.issuedCount += 1
 	table.insert(s.outbox, spec)
+	for _, o in self.sessions do
+		if o ~= s and o.meteors == s.meteors then
+			table.insert(o.outbox, spec)
+		end
+	end
+end
+
+-- Tables that make up a meteor stream; co-op sessions alias them (same table references).
+local SHARED_FIELDS = { "meteors", "issued", "claimed", "children", "spawnTimes", "recentKinds", "syncLog" }
+
+-- Active sessions sharing s's stream (excluding s).
+function Core:Peers(s: any): { any }
+	local out = {}
+	for _, o in self.sessions do
+		if o ~= s and o.meteors == s.meteors then
+			table.insert(out, o)
+		end
+	end
+	return out
+end
+
+-- Joins s to a live stream on its slot (any non-tutorial session operating it). Tutorial sessions stay solo.
+-- Returns true when s now follows another session's stream.
+function Core:_join(s: any): boolean
+	s.host = nil
+	if s.tutorial or not self.coop then
+		return false
+	end
+	local other = nil
+	for _, o in self.sessions do
+		if o ~= s and o.slot == s.slot and not o.tutorial then
+			other = o
+			if o.host == nil then
+				break -- prefer the stream's host
+			end
+		end
+	end
+	if not other then
+		return false
+	end
+	local host = other
+	local h = other.host and self.sessions[other.host]
+	if h == s and s.meteors == other.meteors then
+		return true -- s is resuming as the host of this very stream
+	end
+	if h and h.meteors == other.meteors and not h.tutorial then
+		host = h
+	end
+	if host.meteors ~= s.meteors then
+		for _, f in SHARED_FIELDS do
+			s[f] = host[f]
+		end
+	end
+	s.worldContext = host.worldContext or s.worldContext
+	s.host = host.key
+	s.outbox = {}
+	for _, spec in s.meteors do
+		table.insert(s.outbox, spec)
+	end
+	return true
 end
 
 -- Spawn weights for a session: enabled variants, filtered by the planet context (progression gates) and
@@ -113,6 +179,15 @@ function Core:SetWorldContext(key: any, ctx: any)
 	local s = self.sessions[key]
 	if s then
 		s.worldContext = ctx
+	end
+end
+
+-- Co-op: every session operating `slot` uses the slot owner's planet context.
+function Core:SetSlotContext(slot: number, ctx: any)
+	for _, s in self.sessions do
+		if s.slot == slot then
+			s.worldContext = ctx
+		end
 	end
 end
 
@@ -176,6 +251,10 @@ local function newSession(self: any, key: any, slot: number, now: number, opts: 
 		tutorialId = nil :: number?,
 		outbox = {} :: { any },
 		recentKinds = {} :: { string },
+		syncLog = {} :: { any }, -- co-op: recent captures on this stream { key, t, synced }
+		removed = {} :: { number }, -- co-op: ids captured by peers, not sent to this key yet
+		host = nil :: any, -- co-op: key of the session hosting (spawning) the shared stream; nil = self
+		lastSync = nil :: any,
 		worldContext = opts and opts.worldContext or nil,
 		rng = Random.new(self.rng:NextInteger(1, 2 ^ 30)),
 		resumed = false,
@@ -201,6 +280,7 @@ function Core:Start(key: any, slot: number, now: number, opts: any?): any
 		s.charge = nil
 		s.inFlightAt = nil
 		s.outbox = {}
+		s.removed = {}
 		s.resumed = true
 		if opts and opts.worldContext then
 			s.worldContext = opts.worldContext
@@ -208,7 +288,9 @@ function Core:Start(key: any, slot: number, now: number, opts: any?): any
 		self.sessions[key] = s
 		local wantTutorial = (opts and opts.tutorial == true and HarvestConfig.TUTORIAL.ENABLED) or false
 		if s.tutorial and not wantTutorial then
-			self:CompleteTutorial(key, now)
+			self:CompleteTutorial(key, now) -- joins a co-op stream itself
+		elseif not s.tutorial then
+			self:_join(s)
 		end
 		return s
 	end
@@ -216,6 +298,8 @@ function Core:Start(key: any, slot: number, now: number, opts: any?): any
 	self.sessions[key] = s
 	if s.tutorial then
 		self:_spawnTutorial(s, now)
+	else
+		self:_join(s)
 	end
 	return s
 end
@@ -262,6 +346,29 @@ function Core:ActiveCount(s: any, now: number): number
 	return n
 end
 
+-- Drains ids peers captured (co-op) since the last call, to remove on this key's client.
+function Core:TakeRemoved(key: any): { number }
+	local s = self.sessions[key]
+	if not s or #s.removed == 0 then
+		return {}
+	end
+	local out = s.removed
+	s.removed = {}
+	return out
+end
+
+-- Keys sharing this key's stream (co-op crew, excluding the key itself).
+function Core:Crew(key: any): { any }
+	local s = self.sessions[key]
+	local out = {}
+	if s then
+		for _, o in self:Peers(s) do
+			table.insert(out, o.key)
+		end
+	end
+	return out
+end
+
 -- Drains newly issued specs for a session (to send to the client).
 function Core:TakeOutbox(key: any): { any }
 	local s = self.sessions[key]
@@ -300,6 +407,12 @@ function Core:_prune(s: any, now: number)
 	while #s.captureTimes > 0 and now - s.captureTimes[1] > 60 do
 		table.remove(s.captureTimes, 1)
 	end
+	local log = s.syncLog
+	for i = #log, 1, -1 do
+		if now - log[i].t > HarvestConfig.COOP_SYNC_WINDOW + HarvestConfig.SHOT.MAX_LATENCY + 5 then
+			table.remove(log, i)
+		end
+	end
 end
 
 -- Advances every session. Returns { [key]: endReason } for sessions that ended (idle / max length); they
@@ -324,6 +437,14 @@ function Core:Tick(now: number): { [any]: string }
 				self:_spawnTutorial(s, now) -- tutorial target never runs out
 			end
 			continue
+		end
+		if s.host ~= nil then
+			local h = self.sessions[s.host]
+			if h and h.meteors == s.meteors and not h.tutorial and not ended[s.host] then
+				s.nextSpawnAt, s.lastSpawnAt = h.nextSpawnAt, h.lastSpawnAt -- ready to take over seamlessly
+				continue -- co-op follower: the host spawns for the whole stream
+			end
+			s.host = nil -- the host left: this session takes the shared stream over
 		end
 		local active = self:ActiveCount(s, now)
 		if
@@ -467,12 +588,47 @@ function Core:Fire(key: any, claim: Claim, ctx: FireContext): any
 	s.captures += 1
 	table.insert(times, now)
 	s.inFlightAt = now
+	-- co-op: the meteor (and its cancelled fragments) is gone for every peer
+	for _, o in self:Peers(s) do
+		table.insert(o.removed, id)
+		for _, cid in cancelIds do
+			table.insert(o.removed, cid)
+		end
+	end
+	-- co-op sync bonus: another key captured on this stream within the window (server-validated fireTimes)
+	local W = HarvestConfig.COOP_SYNC_WINDOW
+	local sync, partners = false, {}
+	for _, e in s.syncLog do
+		if e.key ~= key and math.abs(claim.fireTime - e.t) <= W then
+			sync = true
+			if not e.synced then
+				e.synced = true
+				table.insert(partners, e)
+			end
+		end
+	end
+	local entry = { key = key, t = claim.fireTime, synced = sync }
+	table.insert(s.syncLog, entry)
+	s.lastSync = { entry = entry, partners = partners }
+	local multiplier = HarvestRules.rewardMultiplier(spec.kind, result.quality :: string, self.eventId or HarvestConfig.ACTIVE_EVENT, spec.fragment == true)
+	local baseMultiplier = multiplier
+	if sync then
+		multiplier *= HarvestConfig.COOP_SYNC_MULTIPLIER
+	end
+	local partnerList = {}
+	for _, e in partners do
+		table.insert(partnerList, { key = e.key, t = e.t })
+	end
 	return {
 		ok = true,
 		outcome = "capture",
 		spec = spec,
 		quality = result.quality,
-		multiplier = HarvestRules.rewardMultiplier(spec.kind, result.quality :: string, self.eventId or HarvestConfig.ACTIVE_EVENT, spec.fragment == true),
+		multiplier = multiplier,
+		baseMultiplier = baseMultiplier,
+		sync = sync,
+		syncPartners = partnerList, -- earlier captures (other keys) that become synced now: owed a top-up
+		syncT = claim.fireTime,
 		missStacksBefore = before,
 		readyAt = readyAt,
 		cooldown = SHOT.COOLDOWN,
@@ -486,6 +642,7 @@ function Core:Settle(key: any)
 	local s = self.sessions[key]
 	if s then
 		s.inFlightAt = nil
+		s.lastSync = nil
 	end
 end
 
@@ -504,6 +661,24 @@ function Core:Unclaim(key: any, spec: any, cancelled: { any }?)
 	s.captures = math.max(0, s.captures - 1)
 	table.remove(s.captureTimes)
 	s.inFlightAt = nil
+	-- co-op: peers get the target back; the sync record is undone
+	for _, o in self:Peers(s) do
+		table.insert(o.outbox, spec)
+		for _, child in cancelled or {} do
+			table.insert(o.outbox, child)
+		end
+	end
+	local ls = s.lastSync
+	s.lastSync = nil
+	if ls then
+		local i = table.find(s.syncLog, ls.entry)
+		if i then
+			table.remove(s.syncLog, i)
+		end
+		for _, e in ls.partners do
+			e.synced = false
+		end
+	end
 end
 
 -- Tutorial finished: drop the tutorial target, start the normal stream right away.
@@ -519,6 +694,7 @@ function Core:CompleteTutorial(key: any, now: number)
 	end
 	s.nextSpawnAt = now
 	s.lastSpawnAt = -math.huge
+	self:_join(s) -- co-op: a visitor's stream may already be running on this slot
 end
 
 function Core:SessionCount(): number
@@ -532,7 +708,12 @@ end
 -- Memory accounting (tests / Studio hook).
 function Core:Footprint(): { sessions: number, dormant: number, ready: number, meteors: number, issued: number }
 	local f = { sessions = 0, dormant = 0, ready = 0, meteors = 0, issued = 0 }
+	local counted = {}
 	local function count(s: any)
+		if counted[s.meteors] then
+			return -- co-op streams are shared: count each once
+		end
+		counted[s.meteors] = true
 		for _ in s.meteors do
 			f.meteors += 1
 		end

@@ -175,7 +175,10 @@ EventConfig.SOCIAL = {
 	presenceExtra = 60, -- "on a planet" = within PLANET_RADIUS + this of its centre
 	ownerNotifyInterval = 12,
 	visitorNotifyInterval = 300,
-	visitCooldown = 4,
+	visitCooldown = 4, -- legacy (Social_Action "visit" now goes through Planet_Visit and uses planetVisitCooldown)
+	-- Friend Planet Visits (2026-12-02): Planet_Visit warps to an online player's planet as a read-only visitor
+	planetVisitCooldown = 60, -- seconds between successful visits per visitor
+	visitArrivalGrace = 8, -- seconds after a visit warp before "left the host planet" ends the visit
 }
 
 ----------------------------------------------------------------------------------------------------

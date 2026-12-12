@@ -58,6 +58,36 @@ local function part(parent: Instance, props: { [string]: any }): BasePart
 	return p
 end
 
+-- Project Ascension (2026-12-01): atmosphere shells use the smooth PF_Assets.Meshes.AtmosphereSphere mesh (the planet skin
+-- mesh with RenderFidelity Automatic, set in Edit: the property cannot be written at runtime). A Ball part
+-- renders as a coarse ~20-segment mesh whose flat facets showed on every evolved planet's limb. RenderFidelity
+-- Automatic lets the engine use lower LODs at distance. Falls back to a Ball if the mesh asset is missing.
+local function shellPart(parent: Instance, props: { [string]: any }): BasePart
+	local assets = game:GetService("ReplicatedStorage"):FindFirstChild("PF_Assets")
+	local meshes = assets and assets:FindFirstChild("Meshes")
+	local tpl = meshes and meshes:FindFirstChild("AtmosphereSphere")
+	if not (tpl and tpl:IsA("MeshPart")) then
+		return part(parent, props)
+	end
+	local p = tpl:Clone()
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Massless = true
+	for _, ch in p:GetChildren() do
+		ch:Destroy()
+	end
+	for k, v in props do
+		if k ~= "ClassName" and k ~= "Shape" then
+			(p :: any)[k] = v
+		end
+	end
+	p.Parent = parent
+	return p
+end
+
 local function shade(c: Color3, k: number): Color3
 	return Color3.new(math.clamp(c.R * k, 0, 1), math.clamp(c.G * k, 0, 1), math.clamp(c.B * k, 0, 1))
 end
@@ -990,7 +1020,7 @@ function PlanetDecorator.build(slotModel: Model, spec: any, effects: Effects, fx
 		-- ForceField renders as a fresnel rim (bright limb, clear centre) and ignores the night lighting,
 		-- so it reads as an atmosphere instead of a dark veil over the surface.
 		local thick = math.clamp((0.94 - spec.atmosphere.transparency) / 0.06, 0, 1) -- 0 thin .. 1 dense
-		part(far, { Name = "Atmosphere", Shape = Enum.PartType.Ball, Size = Vector3.one * 2 * R * (1.035 + 0.02 * thick), CFrame = CFrame.new(ctx.center), Material = Enum.Material.ForceField, Color = spec.atmosphere.color, Transparency = 0.35 - 0.25 * thick })
+		shellPart(far, { Name = "Atmosphere", Shape = Enum.PartType.Ball, Size = Vector3.one * 2 * R * (1.035 + 0.02 * thick), CFrame = CFrame.new(ctx.center), Material = Enum.Material.ForceField, Color = spec.atmosphere.color, Transparency = 0.35 - 0.25 * thick })
 	end
 	-- planet-scale features (caps, clouds, seas) grow with the radius so they read from orbit; surface props shrink
 	local kR = R / Density.REFERENCE_RADIUS

@@ -107,7 +107,15 @@ function Expedition.build(shell: any)
 				table.insert(recent, string.format("• %s — %s", if r.expeditionId == RiftConfig.EXPEDITION_ID then RiftConfig.NAME else tostring(r.expeditionId), tostring(r.outcome)))
 			end
 		end
-		ui.history.Text = string.format("%d expedition(s) completed%s", ex.totalCompleted or 0, if #recent > 0 then "\n" .. table.concat(recent, "\n") else "")
+		-- 3.1: explicit empty state instead of "0 expedition(s) completed"
+		local done = ex.totalCompleted or 0
+		if done == 0 and #recent == 0 then
+			ui.history.Text = "No expeditions yet. Your first rift run and its outcome will be recorded here."
+			ui.history.TextColor3 = Col.TextMute
+		else
+			ui.history.Text = string.format("%d expedition%s completed%s", done, if done == 1 then "" else "s", if #recent > 0 then "\n" .. table.concat(recent, "\n") else "")
+			ui.history.TextColor3 = Col.TextDim
+		end
 	end
 	function impl.firstSelection(): GuiObject?
 		return ui.go.Instance

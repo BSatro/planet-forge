@@ -224,13 +224,22 @@ function Inventory.build(shell: any)
 		local cap = sel.def.maxAmount or sel.def.maxStack
 		ui.dQty.Text = string.format("Owned  <font color=\"#%s\">%s</font>%s", Col.Cyan:ToHex(), UIData.fmt(sel.amount), if cap then string.format("  <font color=\"#%s\">/ %s</font>", Col.TextMute:ToHex(), UIData.fmt(cap)) else "")
 		local uses = {}
+		local hiddenUses = 0
 		for _, r in UIData.Evolution.reactions() do
 			for _, c in r.costs or {} do
 				if c.id == sel.id then
-					table.insert(uses, r.name)
+					-- Galactic UI 3.0 (QA D2): same rule as the DNA Lab list - undiscovered + locked stays unnamed
+					if r.codexState == "UNDISCOVERED" and r.status == "LOCKED" then
+						hiddenUses += 1
+					else
+						table.insert(uses, r.name)
+					end
 					break
 				end
 			end
+		end
+		if hiddenUses > 0 then
+			table.insert(uses, string.format("%d hidden reaction%s", hiddenUses, if hiddenUses == 1 then "" else "s"))
 		end
 		if sel.kind == "catalyst" then
 			ui.dDesc.Text = sel.def.description or string.format("A rare %s catalyst. Catalysts come from rare drops and enable special reactions.", tostring(sel.def.element or "cosmic"):lower())

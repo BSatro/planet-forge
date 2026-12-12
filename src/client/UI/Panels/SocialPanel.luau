@@ -38,8 +38,10 @@ function SocialPanel.build(shell: any)
 	local activity = C.text({ text = "", size = S.Small, color = Col.TextDim, autoY = true, parent = list, order = 2 })
 	activity.RichText = true
 	C.caption("Planets on this server", list, 3, Col.Cyan)
-	local empty = C.text({ text = "", size = S.Small, color = Col.TextMute, autoY = true, parent = list, order = 4 })
-	local holder = C.make("Frame", { Name = "Planets", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 5, Parent = list }, { C.list(Enum.FillDirection.Vertical, Sp.s) })
+	local holder = C.make("Frame", { Name = "Planets", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4, Parent = list }, { C.list(Enum.FillDirection.Vertical, Sp.s) })
+	-- 3.1: explicit empty state below your own planet card (no action: there is nothing to do until someone joins)
+	local emptyState = C.emptyState({ parent = list, order = 5, name = "NoOthers", icon = "team", title = "No other explorers yet", body = "Only your planet is on this server right now. When other explorers claim planets, you can visit, showcase and react to them here." })
+	local empty = emptyState.Instance
 	C.text({ text = "Formations and evolution shown here are public and read-only. Reactions are visible to everyone on this server and reset when the server closes. Trading is not available.", size = S.Micro, color = Col.TextMute, autoY = true, parent = list, order = 6 })
 
 	local impl: any = {}
@@ -115,14 +117,14 @@ function SocialPanel.build(shell: any)
 		UIRoot.close()
 		task.spawn(function()
 			local info = PlanetInfo.get(slot)
-			local ok, code
+			local ok, code, data
 			if info and info.own then
 				ok, code = UIData.travelHome()
 			else
-				ok, code = PlanetInfo.visit(slot)
+				ok, code, data = PlanetInfo.visit(slot)
 			end
 			if not ok then
-				UIRoot.toast("Travel: " .. PlanetInfo.reasonText(code), "info", "travel")
+				UIRoot.toast("Travel: " .. PlanetInfo.visitText(code, data), "info", "travel")
 			end
 		end)
 	end
@@ -156,7 +158,6 @@ function SocialPanel.build(shell: any)
 			end
 		end
 		empty.Visible = others == 0
-		empty.Text = "No other explorer has claimed a planet on this server yet. Your own world is listed — when friends join, visit and react to their planets here."
 		local here = PlanetInfo.currentSlot()
 		pool:sync(#infos, function(item, i)
 			local info = infos[i]

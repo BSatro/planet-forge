@@ -319,6 +319,7 @@ local ERRORS: { [string]: string } = {
 	NOT_CONFIRMED = "Please confirm the specialization.",
 	NOT_OWNED = "You don't own that cosmetic yet.",
 	RATE_LIMITED = "Slow down a little.",
+	VISITING = "You're visiting another explorer's planet — visits are read-only. Return home first.",
 	TIMEOUT = "The server didn't answer — nothing was spent. Try again.",
 	INTERNAL_ERROR = "Something went wrong — your materials were refunded.",
 }

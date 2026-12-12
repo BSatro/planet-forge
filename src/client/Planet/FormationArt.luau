@@ -1231,7 +1231,24 @@ function Art.orbitals(planet: any, branch: string?, stage: number): any
 	end
 	-- branch-tinted rim (fake fresnel): a second ForceField shell reads as a halo from across the system
 	local rimCol = (pal.atmosphere or pal.glow or rgb(150, 200, 255)):Lerp(Color3.new(1, 1, 1), 0.3)
-	P(b, { Name = "Rim", Shape = Enum.PartType.Ball, Size = Vector3.one * 2 * R * 1.07, CFrame = CFrame.new(planet.center), Material = Enum.Material.ForceField, Color = rimCol, Transparency = 0.25 })
+	-- Project Ascension (2026-12-01): smooth shell from PF_Assets.Meshes.AtmosphereSphere (a Ball part drew a faceted
+	-- limb around every evolved planet); falls back to the Ball if the mesh template is missing.
+	local rimProps = { Name = "Rim", Shape = Enum.PartType.Ball, Size = Vector3.one * 2 * R * 1.07, CFrame = CFrame.new(planet.center), Material = Enum.Material.ForceField, Color = rimCol, Transparency = 0.25 }
+	local assets = game:GetService("ReplicatedStorage"):FindFirstChild("PF_Assets")
+	local meshes = assets and assets:FindFirstChild("Meshes")
+	local shell = meshes and meshes:FindFirstChild("AtmosphereSphere")
+	if shell and shell:IsA("MeshPart") then
+		local p = shell:Clone()
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+		for k, v in rimProps do
+			if k ~= "Shape" then
+				(p :: any)[k] = v
+			end
+		end
+		p.Parent = b.model
+	else
+		P(b, rimProps)
+	end
 	return { model = model, anims = b.anims }
 end
 

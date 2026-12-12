@@ -19,6 +19,13 @@ local Motion = require(Kit.Motion)
 local Prefs = require(Kit.Prefs)
 local UIRoot = require(script.Parent.UIRoot)
 local UIData = require(script.Parent.UIData)
+-- Galactic UI 3.1: ForgeBot waits while a full-screen reward moment (EvolutionScreen) owns the screen
+local okPresenter, Presenter = pcall(function()
+	return require(script.Parent.Presenter) :: any
+end)
+local function held(): boolean
+	return UIRoot.modalOpen() or (okPresenter and Presenter and Presenter.busy(true)) == true
+end
 
 local Col, Sp, S, F = Theme.Color, Theme.Space, Theme.Size, Theme.Font
 local player = Players.LocalPlayer
@@ -139,6 +146,16 @@ end
 
 local function build()
 	local layer = UIRoot.layer("Toast")
+	-- Galactic UI 3.0: while a panel is open ForgeBot sits under it (HUD layer) instead of drawing across it;
+	-- it returns to the top layer when the panel closes. Its own show/hide logic is untouched.
+	if UIRoot.PanelChanged then
+		UIRoot.PanelChanged:Connect(function(id)
+			local bot = layer:FindFirstChild("ForgeBot") or UIRoot.layer("Hud"):FindFirstChild("ForgeBot")
+			if bot then
+				bot.Parent = if id then UIRoot.layer("Hud") else layer
+			end
+		end)
+	end
 	local root = C.make("Frame", { Name = "ForgeBot", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), AutomaticSize = Enum.AutomaticSize.Y, Visible = false, Active = false, Parent = layer })
 	ui.root = root
 	-- portrait
@@ -288,8 +305,8 @@ showNext = function()
 	if current or #queue == 0 or not ForgeBot.isEnabled() then
 		return
 	end
-	if UIRoot.modalOpen() then
-		return -- resumes when the modal closes
+	if held() then
+		return -- resumes when the modal / reward moment closes
 	end
 	present(table.remove(queue, 1) :: Msg)
 end
@@ -309,7 +326,7 @@ function ForgeBot.say(text: string, opts: any?): boolean
 	if m.group then
 		ForgeBot.dropGroup(m.group) -- a newer hint of the same kind supersedes queued ones (never stale advice)
 	end
-	if current and m.priority > (current :: Msg).priority then
+	if current and m.priority > (current :: Msg).priority and not held() then
 		-- a more important line (a real achievement) replaces a hint
 		table.insert(queue, 1, current :: Msg)
 		current = nil
@@ -391,7 +408,7 @@ function ForgeBot.init()
 	task.spawn(function()
 		while true do
 			task.wait(0.25)
-			local modal = UIRoot.modalOpen()
+			local modal = held()
 			if modal and ui.root.Visible then
 				ui.root.Visible = false
 			elseif not modal and current and not ui.root.Visible then

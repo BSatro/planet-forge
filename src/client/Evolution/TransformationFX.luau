@@ -27,6 +27,13 @@ local EvolutionClient = require(Shared.Client.EvolutionClient)
 
 local TransformationFX = {}
 
+-- Galactic UI 3.1: the client presentation coordinator (optional: TransformationFX still works without it)
+local okPresenter, Presenter = pcall(function()
+	return require(script.Parent.Parent.UI.Presenter) :: any
+end)
+local FONT_DISPLAY = Font.new("rbxasset://fonts/families/Michroma.json", Enum.FontWeight.Regular)
+local FONT_BOLD = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold)
+
 local FULL_RANGE = 900
 local CHEAP_RANGE = 2600
 
@@ -185,7 +192,10 @@ function TransformationFX.play(msg: any)
 	if mine then
 		local title, sub, formations = describe(t)
 		showBanner(title, sub, color)
-		showToast(formations, color)
+		-- one formation announcement per transformation id (EvolutionScreen's discovery card checks the same key)
+		if not (okPresenter and Presenter and Presenter.claim) or t.id == nil or Presenter.claim("formation:" .. key) then
+			showToast(formations, color)
+		end
 	end
 	if dist > CHEAP_RANGE then
 		return
@@ -272,7 +282,7 @@ function TransformationFX.init()
 	bannerTitle.AnchorPoint = Vector2.new(0.5, 0)
 	bannerTitle.Position = UDim2.new(0.5, 0, 0.24, 0)
 	bannerTitle.Size = UDim2.new(0.8, 0, 0, 44)
-	bannerTitle.Font = Enum.Font.GothamBlack
+	bannerTitle.FontFace = FONT_DISPLAY -- Galactic UI 3.1 (was GothamBlack)
 	bannerTitle.TextScaled = true
 	bannerTitle.TextStrokeTransparency = 0.3
 	bannerTitle.Parent = bannerGui
@@ -284,7 +294,7 @@ function TransformationFX.init()
 	bannerSub.AnchorPoint = Vector2.new(0.5, 0)
 	bannerSub.Position = UDim2.new(0.5, 0, 0.24, 48)
 	bannerSub.Size = UDim2.new(0.8, 0, 0, 24)
-	bannerSub.Font = Enum.Font.GothamBold
+	bannerSub.FontFace = FONT_BOLD
 	bannerSub.TextSize = 18
 	bannerSub.TextColor3 = Color3.new(1, 1, 1)
 	bannerSub.TextStrokeTransparency = 0.4
@@ -319,7 +329,7 @@ function TransformationFX.init()
 	toastLabel.BackgroundTransparency = 1
 	toastLabel.Size = UDim2.fromOffset(0, 36)
 	toastLabel.AutomaticSize = Enum.AutomaticSize.X
-	toastLabel.Font = Enum.Font.GothamBold
+	toastLabel.FontFace = FONT_BOLD
 	toastLabel.TextSize = 16
 	toastLabel.TextColor3 = Color3.fromRGB(235, 245, 255)
 	toastLabel.Parent = toast
@@ -328,7 +338,7 @@ function TransformationFX.init()
 	skip.Size = UDim2.fromOffset(64, 26)
 	skip.BackgroundColor3 = Color3.fromRGB(45, 70, 110)
 	skip.TextColor3 = Color3.new(1, 1, 1)
-	skip.Font = Enum.Font.GothamBold
+	skip.FontFace = FONT_BOLD
 	skip.TextSize = 14
 	skip.Text = "SKIP"
 	local sc = Instance.new("UICorner")

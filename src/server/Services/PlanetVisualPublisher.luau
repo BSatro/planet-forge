@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Contract = require(ReplicatedStorage.PF_Shared.Planet.PlanetVisualContract)
 local Profile = require(ReplicatedStorage.PF_Shared.Planet.PlanetVisualProfile)
 local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
+local SettlementStageConfig = require(ReplicatedStorage.PF_Shared.Config.SettlementStageConfig)
 local WorldService = require(script.Parent.WorldService)
 local PlanetDataService = require(script.Parent.PlanetDataService)
 local PlanetSlotService = require(script.Parent.PlanetSlotService)
@@ -37,6 +38,20 @@ end
 
 function PlanetVisualPublisher:PublishDefault(slot: number)
 	write(slot, Contract.defaultState(slot))
+end
+
+-- The colony on a slot (SettlementService, 2026-12-09): stage id, look (visualTag) and population as public
+-- attributes of the planet model (SettlementStageConfig.PLANET_ATTR). stageId = nil clears them (slot released).
+function PlanetVisualPublisher:PublishSettlement(slot: number, stageId: string?)
+	local model = WorldService:GetSlotModel(slot)
+	if not model then
+		return
+	end
+	local def = SettlementStageConfig.get(stageId)
+	local A = SettlementStageConfig.PLANET_ATTR
+	model:SetAttribute(A.STAGE, if def then def.id else nil)
+	model:SetAttribute(A.TAG, if def then def.visualTag else nil)
+	model:SetAttribute(A.POPULATION, if def then def.population else nil)
 end
 
 function PlanetVisualPublisher:PublishPlayer(player: Player)

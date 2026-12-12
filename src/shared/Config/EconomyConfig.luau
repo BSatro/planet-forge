@@ -112,6 +112,11 @@ EconomyConfig.REASONS = {
 	Mastery = true,
 	StageUp = true,
 	Event = true, -- Cosmic World Events rewards (meteor captures, solar surges, convergence shares)
+	Streak = true, -- daily login streak rewards (QuestService, 2026-11-30)
+	ColonyAdvance = true, -- cost of growing the colony one stage (SettlementService, 2026-12-09)
+	ColonyIncome = true, -- Credits / materials deposited by the player's own colony
+	ColonyRaid = true, -- raider's reward when a colony falls (its stored output + a share of the lost stage's cost)
+	ColonyRefund = true, -- one-time refund of the retired placeable structures still in an old save
 	Dev = true,
 } :: { [string]: boolean }
 

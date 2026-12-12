@@ -49,7 +49,10 @@ local function place()
 	end
 	local size = math.floor(js * 0.72)
 	b.Size = UDim2.fromOffset(size, size)
-	b.Position = UDim2.fromOffset(jc.X - js * 0.5 - size * 0.5 - 12, jc.Y + js * 0.18)
+	-- P0 2026-11-27: directly ABOVE the jump button (it was to the left, where the phone dock row needs the room;
+	-- the old top-left anchoring also put it further left than intended)
+	b.AnchorPoint = Vector2.new(0.5, 1)
+	b.Position = UDim2.fromOffset(jc.X, jc.Y - js * 0.5 - 10)
 	if label then
 		label.TextSize = math.max(10, math.floor(size * 0.2))
 	end
@@ -77,7 +80,9 @@ local function refresh()
 	local ok, touchControls = pcall(function()
 		return GuiService.TouchControlsEnabled
 	end)
-	b.Visible = touch and UIRoot.hudVisible() and (not ok or touchControls ~= false) and Players.LocalPlayer.Character ~= nil
+	-- Galactic UI 3.0 (QA D6): the button lives outside the Canvas, so hide it while a panel is open instead of
+	-- letting it float over the panel's action area
+	b.Visible = touch and UIRoot.hudVisible() and UIRoot.current() == nil and (not ok or touchControls ~= false) and Players.LocalPlayer.Character ~= nil
 	if b.Visible then
 		place()
 	end
@@ -119,6 +124,9 @@ function SprintButton.init(_deps: any?)
 	end)
 	SprintInput.ToggleChanged:Connect(paint)
 	UIRoot.HudVisibilityChanged:Connect(refresh)
+	if UIRoot.PanelChanged then
+		UIRoot.PanelChanged:Connect(refresh)
+	end
 	UserInputService.LastInputTypeChanged:Connect(function(t)
 		if t == Enum.UserInputType.Touch then
 			lastTouch = true

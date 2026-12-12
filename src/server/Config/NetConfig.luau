@@ -36,7 +36,48 @@ NetConfig.RATE_LIMITS = {
 	Social_Action = { capacity = 4, refillPerSecond = 1 },
 	-- Store (server also refuses prompts while harvesting / in a rift and never prompts unconfigured items)
 	Store_Action = { capacity = 6, refillPerSecond = 1 },
+	-- Leaderboards (answers come from a per-server cache; the panel never polls)
+	LB_Request = { capacity = 3, refillPerSecond = 0.5 },
+	-- Friend Planet Visits (server also enforces a 60 s cooldown between visits; "return" is not on cooldown)
+	Planet_Visit = { capacity = 3, refillPerSecond = 0.25 },
+	-- Flight (fly / walk / boost; the server also enforces the take-off cooldown, the boost cooldown and the boost
+	-- meter from FlightConfig)
+	Flight_Toggle = { capacity = 6, refillPerSecond = 1.5 },
+	-- Colony growth (server also checks the next stage's DNA and pays the cost in one transaction)
+	Settlement_Request = { capacity = 3, refillPerSecond = 0.5 },
+	-- Base protection (state is also replicated as attributes; buyRobux only prompts a configured product)
+	Protection_Request = { capacity = 4, refillPerSecond = 1 },
+	-- Travel Home & Hub buttons (the server also enforces TravelConfig.COOLDOWN, 3 s, per player)
+	Travel_HomeHub = { capacity = 3, refillPerSecond = 0.5 },
 } :: { [string]: { capacity: number, refillPerSecond: number } }
+
+-- Flight (2026-12-02): walk-mode actions refused with "FLYING" while the player is flying
+-- (RemoteGuard gate added by the server FlightController). Land first (F).
+NetConfig.FLIGHT_BLOCKED = {
+	Harvest_Enter = true,
+	Harvest_Charge = true,
+	Harvest_Fire = true,
+	Expedition_Start = true,
+} :: { [string]: boolean }
+
+-- Friend Planet Visits (2026-12-02): while a player is visiting another player's planet these player actions are
+-- refused with "VISITING" (RemoteGuard gate, set by SocialService): no harvesting, reactions, planet changes,
+-- purchases or other economy changes. Leaving the harvester, snapshots, social reactions and travel stay allowed.
+NetConfig.VISIT_BLOCKED = {
+	Harvest_Enter = true,
+	Harvest_Charge = true,
+	Harvest_Fire = true,
+	Evolution_React = true,
+	Evolution_Commit = true,
+	Evolution_Cosmetic = true,
+	Economy_PurchaseUpgrade = true,
+	Economy_SellMaterial = true,
+	Store_Action = true,
+	Quest_Action = true,
+	Expedition_Start = true,
+	Expedition_Claim = true,
+	Settlement_Request = true, -- colony growth (2026-12-09): only for your own colony, never while visiting
+} :: { [string]: boolean }
 
 -- Seconds between warnings logged for the same player+remote (log spam protection).
 NetConfig.VIOLATION_LOG_INTERVAL = 10

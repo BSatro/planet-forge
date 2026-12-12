@@ -31,12 +31,15 @@ function Codex.build(shell: any)
 	ui.summary = C.text({ text = "", size = S.Small, font = F.Semi, color = Col.TextDim, parent = body, dims = UDim2.new(1, 0, 0, 20) })
 	ui.summary.Position = UDim2.fromOffset(0, 46)
 	ui.summary.RichText = true
-	local area = C.make("Frame", { Name = "Area", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 74), Size = UDim2.new(1, 0, 1, -74), Parent = body })
+	-- Galactic 3.0: a real progress meter under the summary (driven by the same server-sent codex counts).
+	ui.progress = C.bar({ color = Col.Cyan, height = 6, parent = body, dims = UDim2.new(1, -4, 0, 6) })
+	ui.progress.Instance.Position = UDim2.fromOffset(2, 70)
+	local area = C.make("Frame", { Name = "Area", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 86), Size = UDim2.new(1, 0, 1, -86), Parent = body })
 
 	-- generic card grid used by reactions + formations
 	local grid = C.make("ScrollingFrame", { Name = "Grid", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3, ScrollBarImageColor3 = Col.Cyan, Selectable = false, Parent = area }, {
 		C.make("UIGridLayout", { CellSize = UDim2.fromOffset(210, 92), CellPadding = UDim2.fromOffset(Sp.s, Sp.s), SortOrder = Enum.SortOrder.LayoutOrder }),
-		C.pad(2, 6, 2, 2),
+		C.pad(6, 6, 10, 2),
 	})
 	ui.grid = grid
 	ui.cardPool = C.pool(function()
@@ -50,10 +53,10 @@ function Codex.build(shell: any)
 		local sub = C.text({ text = "", size = S.Micro, color = Col.TextDim, wrap = true, parent = f, dims = UDim2.new(1, -24, 0, 30) })
 		sub.Position = UDim2.fromOffset(12, 36)
 		sub.TextYAlignment = Enum.TextYAlignment.Top
-		local foot = C.text({ text = "", size = S.Micro, font = F.Display, color = Col.TextMute, parent = f, dims = UDim2.new(1, -24, 0, 14) })
-		foot.Position = UDim2.new(0, 12, 1, -20)
+		local foot = C.text({ text = "", size = S.Micro, font = F.Bold, color = Col.TextMute, parent = f, dims = UDim2.new(1, -24, 0, 16) })
+		foot.Position = UDim2.new(0, 12, 1, -22)
 		foot.RichText = true
-		local item: any = { Instance = f, stroke = st, icon = ic, title = title, sub = sub, foot = foot, tip = "" }
+		local item: any = { Instance = f, stroke = st, icon = ic, iconName = "flask", title = title, sub = sub, foot = foot, tip = "" }
 		C.tooltip(f, function() return item.tip end)
 		return item
 	end)
@@ -87,8 +90,27 @@ function Codex.build(shell: any)
 		end
 	end
 
+	-- swap a card's glyph only when it changes (icons are procedural frames)
+	local function setIcon(item: any, name: string, color: Color3)
+		if item.iconName ~= name then
+			local pos = item.icon.Position
+			item.icon:Destroy()
+			item.icon = C.icon(name, 18, color, item.Instance)
+			item.icon.Position = pos
+			item.iconName = name
+		end
+		recolor(item.icon, color)
+	end
+
+	local lastTab = nil
 	function Codex._refresh()
 		ui.tabs:select(state.tab)
+		if lastTab ~= state.tab then
+			lastTab = state.tab
+			grid.CanvasPosition = Vector2.zero
+			list.CanvasPosition = Vector2.zero -- QA D13: milestones / progress list too
+		end
+		ui.progress.Instance.Visible = state.tab ~= "progress"
 		local snap = UIData.snapshot()
 		local isGrid = state.tab == "reactions" or state.tab == "formations"
 		grid.Visible = isGrid
@@ -96,21 +118,60 @@ function Codex.build(shell: any)
 		if state.tab == "reactions" then
 			local cx = UIData.Evolution.codex()
 			local entries = cx.entries or {}
-			ui.summary.Text = string.format("Discovered <b>%d</b> / %d   ·   Mastered <b>%d</b>", cx.discovered or 0, cx.total or #entries, cx.mastered or 0)
-			ui.cardPool:sync(#entries, function(item, i)
-				local e = entries[i]
-				local known = e.state ~= "UNDISCOVERED"
-				local color = if e.state == "MASTERED" then Col.Gold elseif known then Col.Cyan else Col.TextMute
-				item.title.Text = if known then e.name else "Undiscovered"
-				item.title.TextColor3 = if known then Col.Text else Col.TextMute
-				item.sub.Text = if known then (e.description or "") else string.format("A %s reaction waiting to be found.", tostring(e.category or "cosmic"))
-				item.foot.Text = if e.state == "MASTERED" then "MASTERED" elseif known then string.format("COMPLETED %d×", e.completions or 0) else string.upper(tostring(e.category or ""))
-				item.foot.TextColor3 = color
+			local total = cx.total or #entries
+			ui.summary.Text = string.format("Discovered <b>%d</b> / %d   ·   Mastered <b>%d</b>", cx.discovered or 0, total, cx.mastered or 0)
+			ui.progress:set(if total > 0 then (cx.discovered or 0) / total else 0)
+			ui.progress:setColor(Col.Cyan)
+			-- Galactic 3.0: discovered entries first; undiscovered ones collapse into one locked card per category
+			-- instead of a wall of identical "Undiscovered" cards. Counts only; nothing is revealed.
+			local shown, hidden, catOrder = {}, {}, {}
+			for _, e in entries do
+				if e.state ~= "UNDISCOVERED" then
+					table.insert(shown, e)
+				else
+					local cat = tostring(e.category or "cosmic")
+					if not hidden[cat] then
+						hidden[cat] = 0
+						table.insert(catOrder, cat)
+					end
+					hidden[cat] += 1
+				end
+			end
+			for _, cat in catOrder do
+				table.insert(shown, { group = true, category = cat, count = hidden[cat] })
+			end
+			-- Galactic UI 3.1: the "how to find them" hint is said once in the summary, not repeated on every card
+			if #catOrder > 0 then
+				ui.summary.Text ..= string.format("   ·   <font color=\"#%s\">Hidden reactions are found by experimenting in the DNA Lab</font>", Col.TextMute:ToHex())
+			end
+			ui.cardPool:sync(#shown, function(item, i)
+				local e = shown[i]
+				if e.group then
+					setIcon(item, "lock", Col.TextDim)
+					item.title.Text = string.format("%d hidden %s reaction%s", e.count, string.lower(e.category), if e.count == 1 then "" else "s")
+					item.title.TextColor3 = Col.TextDim
+					item.sub.Text = "Locked" -- the title already gives the count; the how-to hint lives once in the summary
+					item.foot.Text = "? ? ?"
+					item.foot.TextColor3 = Col.TextMute
+					item.stroke.Color = Col.TextDim
+					item.stroke.Transparency = 0.7
+					item.Instance.BackgroundTransparency = 0.75
+					item.tip = "Discover them through experimentation in the DNA Lab."
+					return
+				end
+				local mastered = e.state == "MASTERED"
+				local color = if mastered then Col.Gold else Col.Cyan
+				setIcon(item, if mastered then "star" else "flask", color)
+				item.title.Text = e.name
+				item.title.TextColor3 = Col.Text
+				item.sub.Text = e.description or ""
+				item.foot.Text = if mastered then "★  MASTERED" else string.format("Completed %d×", e.completions or 0)
+				item.foot.TextColor3 = if mastered then Col.Gold else Col.TextDim
 				item.stroke.Color = color
-				item.stroke.Transparency = if known then 0.6 else 0.88
-				recolor(item.icon, color)
+				item.stroke.Transparency = if mastered then 0.35 else 0.6
+				item.Instance.BackgroundTransparency = 0.55
 				local mastery = e.masteryUnmet or {}
-				item.tip = if known and #mastery > 0 then "Mastery: " .. table.concat(mastery, " · ") elseif known then e.description or "" else "Discover it through experimentation in the DNA Lab."
+				item.tip = if #mastery > 0 then "Mastery: " .. table.concat(mastery, " · ") else e.description or ""
 			end)
 		elseif state.tab == "formations" then
 			local owned = (snap and snap.planet and snap.planet.formations) or {}
@@ -124,6 +185,8 @@ function Codex.build(shell: any)
 				end
 			end
 			ui.summary.Text = string.format("Formations on your planet: <b>%d</b> / %d types", have, #ids)
+			ui.progress:set(if #ids > 0 then have / #ids else 0)
+			ui.progress:setColor(Col.Success)
 			ui.cardPool:sync(#ids, function(item, i)
 				local id = ids[i]
 				local def = FormationRegistry.DEFS[id] or {}
@@ -135,8 +198,9 @@ function Codex.build(shell: any)
 				item.foot.Text = string.format("%d / %d", n, def.maxCount or 1)
 				item.foot.TextColor3 = color
 				item.stroke.Color = color
-				item.stroke.Transparency = if n > 0 then 0.55 else 0.88
-				recolor(item.icon, color)
+				item.stroke.Transparency = if n > 0 then 0.55 else 0.8
+				item.Instance.BackgroundTransparency = if n > 0 then 0.55 else 0.75
+				setIcon(item, if n > 0 then "formation" else "lock", color)
 				item.tip = if n > 0 then (def.displayName or id) else "Unlocked by reactions" .. (if def.branch then " of the " .. def.branch .. " branch." else ".")
 			end)
 		elseif state.tab == "milestones" then
@@ -166,6 +230,8 @@ function Codex.build(shell: any)
 				end
 			end
 			ui.summary.Text = string.format("Evolution stage <b>%d</b> / 4", stage)
+			ui.progress:set(stage / 4)
+			ui.progress:setColor(Col.Magenta)
 			ui.rowPool:sync(#rows, function(item, i)
 				local rr = rows[i]
 				item.title.Text = rr.title

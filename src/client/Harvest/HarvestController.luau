@@ -256,7 +256,7 @@ local function addMeteor(spec: any)
 	if ok then
 		visuals[spec.id] = v
 		if v.rarity.order >= 4 and not spec.fragment and not spec.tutorial then
-			hud:notice(string.format("%s INBOUND · %s", string.upper(v.def.displayName), v.rarity.label), v.rarity.color)
+			hud:notice(string.format("%s INBOUND · %s", string.upper(v.def.displayName), HUD.rarityLabel(v.rarity.label)), v.rarity.color)
 			Audio.play("telegraph")
 		end
 	else
@@ -281,6 +281,26 @@ local function clearMeteors()
 		pending[id] = nil
 	end
 	windowWas = {}
+end
+
+-- Co-op: another operator captured these (server-authoritative); fade them out, drop any lock on them.
+local function removeMeteors(ids: { any })
+	for _, id in ids do
+		local v = visuals[id]
+		if v then
+			visuals[id] = nil
+			windowWas[id] = nil
+			if lockId == id then
+				lockId = nil
+				lockProgress = 0
+			end
+			if hoverId == id then
+				hoverId = nil
+			end
+			v:cancel()
+			animating[v] = true
+		end
+	end
 end
 
 ---------------------------------------------------------------- aim + lock
@@ -592,22 +612,30 @@ local function onCapture(entry: any, data: any)
 	local rarity = v.rarity
 	local title = if perfect then "PERFECT CAPTURE!" else "CAPTURED!"
 	if rarity.order >= 3 then
-		title = rarity.label .. "  " .. title
+		title = HUD.rarityLabel(rarity.label) .. "  " .. title -- Galactic UI 3.1: same tier symbol as the marker
 	end
 	if rarity.order >= 4 then
 		Audio.play("rare")
 	end
+	local syncText = ""
+	if data.sync then
+		-- co-op sync bonus (server-decided; already included in the amount)
+		syncText = string.format("   •   SYNC x%.2f", HarvestConfig.COOP_SYNC_MULTIPLIER)
+		if type(data.syncWith) == "table" and #data.syncWith > 0 then
+			syncText ..= " with " .. table.concat(data.syncWith, ", ")
+		end
+	end
 	hud:flash(
 		title,
 		if perfect then COLORS.GOLD elseif rarity.order >= 3 then rarity.color else COLORS.GREEN,
-		string.format("+%d %s   •   +%d XP%s", data.amount or 0, materialName(data.materialId), data.xp or 0, if perfect then "   •   x1.5 resonance bonus" else "")
+		string.format("+%d %s   •   +%d XP%s%s", data.amount or 0, materialName(data.materialId), data.xp or 0, if perfect then "   •   x1.5 resonance bonus" else "", syncText)
 	)
 	if perfect then
 		Audio.play("perfect")
 		FX.perfect(v.core.Position, L.base.UpVector, rarity.color, v.rStyle.flourish)
 		hud:perfectGlow(if rarity.order >= 4 then rarity.color else nil)
-	elseif rarity.order >= 5 then
-		FX.perfect(v.core.Position, L.base.UpVector, rarity.color, 2) -- legendary+ always get a show
+	else
+		FX.captureBurst(v.core.Position, rarity.order, rarity.color) -- Capture Juice 2.1: rarity-graded burst
 	end
 	-- reward popup where the meteor was caught (the collector itself sits below the view)
 	local vp = cam().ViewportSize
@@ -1214,6 +1242,7 @@ local function startMode(msg: any)
 	end
 	refreshPrompts()
 	hud:setHints(device)
+	hud:setCrew({}, nil) -- co-op crew arrives with the server's next "crew" message
 	hud:setActive(true)
 	refreshPanel()
 	bindActions()
@@ -1225,7 +1254,9 @@ local function startMode(msg: any)
 		setTutorialStep(1)
 	else
 		hud:setTutorial(nil)
-		if msg.resumed then
+		if msg.visitor and msg.owner then
+			hud:notice(string.format("CO-OP HARVEST · %s's planet", tostring(msg.owner)), COLORS.CYAN)
+		elseif msg.resumed then
 			hud:notice("HARVESTER RESUMED · same meteor stream", COLORS.CYAN)
 		end
 	end
@@ -1237,6 +1268,7 @@ local EXIT_TEXT: { [string]: string } = {
 	too_far = "You walked away from the harvester.",
 	died = "Harvester session ended.",
 	limit = "Harvester session limit reached — operate it again any time.",
+	owner_left = "The planet's owner left — co-op harvest ended.",
 }
 
 stopMode = function(reason: string)
@@ -1248,6 +1280,7 @@ stopMode = function(reason: string)
 	RunService:UnbindFromRenderStep("PF_HarvestFrame")
 	unbindActions()
 	clearMeteors()
+	hud:setCrew({}, nil)
 	MeteorVisuals.clearPool()
 	emitter.held = false
 	emitter.inFlight = false
@@ -1321,7 +1354,10 @@ end
 local ENTER_TEXT: { [string]: string } = {
 	TOO_FAR = "Step closer to the harvester console.",
 	NOT_READY = "Your profile is still loading — try again in a moment.",
-	NO_HARVESTER = "This harvester isn't assigned to you.",
+	NO_HARVESTER = "No active harvester here — its planet owner isn't on the server.",
+	HARVESTER_FULL = "This harvester is full — try again in a moment.",
+	VISITING = "Visits are read-only — only the planet's owner can operate its harvester.",
+	FLYING = "Land first (F) — the harvester is operated on foot.",
 	DEAD = "You can't operate the harvester right now.",
 	RATE_LIMITED = "One moment…",
 	TIMEOUT = "The harvester didn't respond — try again.",
@@ -1351,7 +1387,9 @@ refreshPrompts = function()
 	for _, m in harvestFolder:GetChildren() do
 		local prompt = m:FindFirstChild("PF_HarvestPrompt", true) :: ProximityPrompt?
 		if prompt then
-			prompt.Enabled = (not active) and m:GetAttribute("PFOwnerUserId") == player.UserId
+			-- own harvester, or (co-op) any harvester whose planet owner is on the server
+			local ownerId = m:GetAttribute("PFOwnerUserId")
+			prompt.Enabled = (not active) and (ownerId == player.UserId or (HarvestConfig.COOP.ENABLED and type(ownerId) == "number" and ownerId ~= 0))
 		end
 	end
 end
@@ -1596,6 +1634,16 @@ function HarvestController.init(opts: { gravity: any })
 				for _, spec in msg.meteors or {} do
 					addMeteor(spec)
 				end
+			elseif msg.type == "removed" and active and type(msg.ids) == "table" then
+				removeMeteors(msg.ids)
+			elseif msg.type == "crew" and active and type(msg.names) == "table" then
+				local mine = player:GetAttribute("PF_Slot")
+				hud:setCrew(msg.names, if msg.slot ~= mine then msg.owner else nil)
+				HarvestController.Events:Fire("crew", { names = msg.names })
+			elseif msg.type == "sync" and active and hud then
+				-- an earlier capture of ours got paired by a co-op partner: the server added the bonus
+				hud:notice(string.format("SYNC BONUS +%d %s  (with %s)", msg.amount or 0, materialName(msg.materialId or ""), tostring(msg.with or "crew")), COLORS.GOLD)
+				Audio.play("perfect", 0.6)
 			end
 		end)
 		ProfileClient.Changed:Connect(function()

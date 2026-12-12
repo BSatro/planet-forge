@@ -1,0 +1,1461 @@
+--- a/src/server/Services/CharacterService.luau
++++ b/src/server/Services/CharacterService.luau
+@@ -1,9 +1,12 @@
+ --!strict
+ -- CharacterService — owner: Developer A. Server-authoritative character lifecycle:
+---   * owns spawning (Players.CharacterAutoLoads = false), places characters at their spawn target
++--   * owns spawning (Players.CharacterAutoLoads = false). Planet-first (2026-11-27): every (re)spawn lands on the
++--     player's OWN planet (PlanetSlotService slot, SpawnPoint = SpawnLocation used as Player.RespawnLocation);
++--     THE FORGE hub is only the fallback for a player without a slot. Deterministic: slot -> getPlanetSpawn(slot).
+ --   * respawn after death (any cause) exactly once per character
+ --   * recovery: characters in deep space (no gravity field) for RECOVER_AFTER seconds, NaN positions,
+---     or below the safety floor are moved back to their spawn target
++--     or below the safety floor are moved back to their spawn target (= the world they are in: the last warp
++--     destination, else their home planet). Character_Recover "recover" uses the same target.
+ --   * warp pads (distance polled, no Touched dependency)
+ --   * remotes Travel_Warp and Character_Recover (INTERFACES.md v1.1). PROTOTYPE net layer:
+ --     validation + per-player cooldown inline here; replaced by Net/RemoteGuard in M0.
+@@ -11,6 +14,7 @@
+ local Players = game:GetService("Players")
+ local ReplicatedStorage = game:GetService("ReplicatedStorage")
+ local RunService = game:GetService("RunService")
++local Workspace = game:GetService("Workspace")
+ 
+ local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
+ local GravityFields = require(ReplicatedStorage.PF_Shared.Gravity.GravityFields)
+@@ -25,6 +29,7 @@
+ local WARP_COOLDOWN = 2
+ local REQUEST_COOLDOWN = 1
+ local WARP_OUT_TIME = 0.35 -- client fades out during this window, then the character is moved once
++local HOME_SLOT_WAIT = 5 -- first spawn waits this long for the slot ProfileService assigns on join (normally 1-2 frames)
+ 
+ type SpawnTarget = "station" | number
+ 
+@@ -98,6 +103,51 @@
+ 	return WorldLayout.getPlanetSpawn(target :: number)
+ end
+ 
++-- Lazy: PlanetSlotService boots after this service (Main ORDER), so it is required on first use.
++local slotService: any = nil
++local function ownSlot(player: Player): number?
++	if not slotService then
++		local ok, mod = pcall(require, script.Parent.PlanetSlotService)
++		if not ok then
++			return nil
++		end
++		slotService = mod
++	end
++	local ok, slot = pcall(function()
++		return slotService:GetSlot(player)
++	end)
++	return if ok and WorldLayout.isActiveSlot(slot) then slot else nil
++end
++
++-- Where a (re)spawn lands: the player's own planet; THE FORGE hub only when the player has no slot.
++local function homeTarget(player: Player): SpawnTarget
++	return ownSlot(player) or "station"
++end
++
++-- The SpawnLocation LoadCharacter starts from for `target` (PlaceCharacter still sets the exact CFrame).
++local function spawnLocationFor(target: SpawnTarget): SpawnLocation?
++	local world = Workspace:FindFirstChild("PF_World")
++	local sp: Instance? = nil
++	if world and target == "station" then
++		local station = world:FindFirstChild("Station")
++		local plaza = station and station:FindFirstChild("Plaza")
++		sp = plaza and plaza:FindFirstChild("PF_StationSpawn")
++	elseif world then
++		local planets = world:FindFirstChild("Planets")
++		local slotModel = planets and planets:FindFirstChild("Slot_" .. tostring(target))
++		sp = slotModel and slotModel:FindFirstChild("SpawnPoint")
++	end
++	return if sp and sp:IsA("SpawnLocation") then sp else nil
++end
++
++local function loadCharacterAt(player: Player, target: SpawnTarget)
++	local sp = spawnLocationFor(target)
++	if sp then
++		player.RespawnLocation = sp
++	end
++	player:LoadCharacter()
++end
++
+ local function getRoot(player: Player): BasePart?
+ 	local char = player.Character
+ 	if not char then
+@@ -230,7 +280,7 @@
+ 	st.respawnScheduledFor = char
+ 	task.delay(Players.RespawnTime, function()
+ 		if player.Parent == Players and player.Character == char then
+-			player:LoadCharacter()
++			loadCharacterAt(player, homeTarget(player))
+ 		end
+ 	end)
+ end
+@@ -240,7 +290,7 @@
+ 	if st then
+ 		st.respawnScheduledFor = player.Character
+ 	end
+-	player:LoadCharacter()
++	loadCharacterAt(player, homeTarget(player))
+ end
+ 
+ local function onCharacterAdded(player: Player, char: Model)
+@@ -257,6 +307,8 @@
+ 	if override then
+ 		CharacterService:PlaceAt(player, override)
+ 	else
++		-- a new character always starts at home (own planet, hub fallback); later recoveries use the world it is in
++		st.spawnTarget = homeTarget(player)
+ 		CharacterService:PlaceCharacter(player, st.spawnTarget)
+ 	end
+ 	humanoid.Died:Connect(function()
+@@ -289,7 +341,19 @@
+ 	if player.Character then
+ 		task.spawn(onCharacterAdded, player, player.Character)
+ 	else
+-		player:LoadCharacter()
++		-- planet-first: wait briefly for the slot ProfileService assigns on join (its PlayerAdded handler runs after
++		-- this one), so the first character loads on the player's own planet instead of flashing at the hub
++		task.spawn(function()
++			local t0 = os.clock()
++			while not ownSlot(player) and os.clock() - t0 < HOME_SLOT_WAIT and player.Parent == Players do
++				task.wait(0.1)
++			end
++			if player.Parent ~= Players or states[player] ~= st or player.Character then
++				return
++			end
++			st.spawnTarget = homeTarget(player)
++			loadCharacterAt(player, st.spawnTarget)
++		end)
+ 	end
+ end
+ 
+@@ -382,10 +446,8 @@
+ 		st.lastRequestAt = now()
+ 		local dest = payload.destination
+ 		if dest == "home" then
+-			-- QA-2026-11-21: "home" used to mean slot 1 for everyone (prototype). Resolve the player's own slot;
+-			-- lazy require: PlanetSlotService boots after this service.
+-			local okS, PlanetSlotService = pcall(require, script.Parent.PlanetSlotService)
+-			local own = okS and (PlanetSlotService :: any):GetSlot(player) or nil
++			-- QA-2026-11-21: "home" used to mean slot 1 for everyone (prototype). Resolve the player's own slot.
++			local own = ownSlot(player)
+ 			if not own then
+ 				reply(player, payload.requestId, false, "NO_PLANET")
+ 				return
+@@ -442,4 +504,9 @@
+ 	return st and st.spawnTarget
+ end
+ 
++-- Where this player's next (re)spawn lands: own planet slot, or "station" (hub) without a slot.
++function CharacterService:GetHomeTarget(player: Player): SpawnTarget
++	return homeTarget(player)
++end
++
+ return CharacterService
+--- a/src/server/World/PlanetBuilder.luau
++++ b/src/server/World/PlanetBuilder.luau
+@@ -235,13 +235,27 @@
+ 	e.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(1, 1) })
+ 	e.Parent = pad
+ 
+-	-- designated spawn point (invisible marker; CharacterService/PlanetService read it)
++	-- designated spawn point: a real SpawnLocation (planet-first spawn, 2026-11-27). CharacterService sets it as the
++	-- owner's Player.RespawnLocation, then places the character exactly at WorldLayout.getPlanetSpawn(slot).
++	-- Enabled = false keeps it out of Roblox's random spawn pick (only used through RespawnLocation).
+ 	local spawnCf = WorldLayout.getPlanetSpawn(slot)
+-	local sp = newPart("SpawnPoint", model, false)
++	local sp = Instance.new("SpawnLocation")
++	sp.Name = "SpawnPoint"
++	sp.Anchored = true
++	sp.CanCollide = false
++	sp.CanQuery = false
++	sp.CanTouch = false
++	sp.CastShadow = false
++	sp.Enabled = false
++	sp.Neutral = true
++	sp.Duration = 0
++	sp.TopSurface = Enum.SurfaceType.Smooth
++	sp.BottomSurface = Enum.SurfaceType.Smooth
+ 	sp.Size = Vector3.new(4, 0.2, 4)
+ 	sp.CFrame = spawnCf * CFrame.new(0, -3.4, 0)
+ 	sp.Transparency = 1
+ 	sp:SetAttribute("PFSpawnFor", slot)
++	sp.Parent = model
+ 
+ 	buildLabel(core, slot, radius)
+ 	model.ModelStreamingMode = Enum.ModelStreamingMode.Persistent
+--- a/src/server/World/StationBuilder.luau
++++ b/src/server/World/StationBuilder.luau
+@@ -1,8 +1,14 @@
+ --!strict
+--- StationBuilder — owner: Developer A. Builds THE FORGE, the central hub, from primitives only
+--- (no toolbox assets). Deterministic; ~550 parts; ModelStreamingMode Persistent so the hub is always
++-- StationBuilder — owner: Developer A. Builds THE FORGE, the shared social hub, from primitives only
++-- (no toolbox assets). Deterministic; ~620 parts; ModelStreamingMode Persistent so the hub is always
+ -- visible. Animated pieces (reactor rings, hologram planets, lab globe, meteor sample) are tagged with
+ -- the attribute PFSpin = <rad/s> and spun on the CLIENT (StationFX), never on the server.
++-- 2026-11-27 hub rework (planet-first spawn): players spawn on their own planets; THE FORGE is where they meet.
++--   * spaceship hangar look: NO Neon anywhere (steel / gunmetal / diamond-plate, painted floor markings),
++--     hangar frame of light masts + overhead truss with warm floodlights (SpotLights), dim hub grade on the client
++--   * social points: COSMIC STORE (shop), RIFT CREW board + muster ring at the portal, PLANET REGISTRY board +
++--     owner labels on the hologram. Board texts are written live by HubService (server); geometry/collision of
++--     deck, docks and pads is unchanged.
+ --
+ -- Layout (angles measured like WorldLayout slots: 0 deg = +X, counter-clockwise towards +Z):
+ --   centre      : fusion reactor
+@@ -10,7 +16,8 @@
+ --   r ~56       : districts at 22.5 (Planet Lab), 112.5 (Meteor Terminal), 157.5 (Hologram),
+ --                 202.5 (Rift Portal), 292.5 (Cosmetic Shop); directory pylons at 67.5/247.5/337.5
+ --   r 80..116   : 8 docking sectors at the slot angles, warp pad at r = 106
+---   below deck  : stepped hull with neon bands and fins (silhouette)
++--   r 79.5      : hangar frame (8 light masts between the docks + overhead truss ring)
++--   below deck  : stepped hull with steel bands and fins (silhouette)
+ 
+ local ReplicatedStorage = game:GetService("ReplicatedStorage")
+ local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
+@@ -19,6 +26,20 @@
+ local C = VisualStyle.Color
+ local StationBuilder = {}
+ 
++-- Hangar palette (hub rework 2026-11-27). Slot colours stay for way-finding, as paint instead of light.
++local H = {
++	Steel = Color3.fromRGB(122, 128, 136),
++	SteelLight = Color3.fromRGB(170, 174, 180),
++	Gunmetal = Color3.fromRGB(50, 54, 61),
++	Plate = Color3.fromRGB(84, 88, 96), -- deck plating
++	Paint = Color3.fromRGB(214, 216, 218), -- white floor paint
++	Hazard = Color3.fromRGB(226, 178, 52), -- safety yellow
++	Lamp = Color3.fromRGB(255, 236, 212), -- warm-white fixtures
++	Core = Color3.fromRGB(255, 176, 104), -- drive core glow (ForceField, not Neon)
++	Screen = Color3.fromRGB(46, 76, 92), -- unlit console glass
++}
++StationBuilder.Palette = H
++
+ local CENTER = WorldLayout.STATION_CENTER
+ local TOP = WorldLayout.getDeckTop()
+ local PLAZA_R = WorldLayout.STATION_DECK_SIZE.X / 2
+@@ -54,8 +75,17 @@
+ 	return part(parent, props)
+ end
+ 
+-local function neon(parent: Instance, props: { [string]: any }): BasePart
+-	props.Material = Enum.Material.Neon
++-- decorative trim (was neon() before the hub rework): metal unless a material is given
++local function trim(parent: Instance, props: { [string]: any }): BasePart
++	if props.Material == nil then
++		props.Material = Enum.Material.Metal
++	end
++	return deco(parent, props)
++end
++
++-- painted floor / wall marking in a given colour (flat, matte)
++local function paint(parent: Instance, props: { [string]: any }): BasePart
++	props.Material = Enum.Material.SmoothPlastic
+ 	return deco(parent, props)
+ end
+ 
+@@ -171,35 +201,80 @@
+ 	return e
+ end
+ 
++-- Live screen for HubService: a board part with a SurfaceGui "Board" whose Frame "Body" holds named labels.
++local function screenPart(parent: Instance, name: string, cf: CFrame, size: Vector2, pps: number, accent: Color3): (BasePart, Frame)
++	local p = part(parent, { Name = name, Size = Vector3.new(size.X, size.Y, 0.5), CFrame = cf, Color = H.Gunmetal, CanQuery = false })
++	local gui = Instance.new("SurfaceGui")
++	gui.Name = "Board"
++	gui.Face = Enum.NormalId.Front
++	gui.LightInfluence = 0
++	gui.Brightness = 1.4
++	gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
++	gui.PixelsPerStud = pps
++	gui.MaxDistance = 260
++	local body = Instance.new("Frame")
++	body.Name = "Body"
++	body.Size = UDim2.fromScale(1, 1)
++	body.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
++	body.BackgroundTransparency = 0.08
++	body.Parent = gui
++	local stroke = Instance.new("UIStroke")
++	stroke.Color = accent
++	stroke.Thickness = 3
++	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
++	stroke.Parent = body
++	gui.Parent = p
++	return p, body
++end
++
++local function label(parent: Instance, name: string, text: string, pos: UDim2, size: UDim2, color: Color3, font: Enum.Font, props: { [string]: any }?): TextLabel
++	local t = Instance.new("TextLabel")
++	t.Name = name
++	t.BackgroundTransparency = 1
++	t.Position = pos
++	t.Size = size
++	t.Font = font
++	t.TextColor3 = color
++	t.Text = text
++	t.TextScaled = true
++	t.TextXAlignment = Enum.TextXAlignment.Left
++	if props then
++		for k, v in props do
++			(t :: any)[k] = v
++		end
++	end
++	t.Parent = parent
++	return t
++end
++
+ ----------------------------------------------------------------------------------------------------
+ -- sections
+ 
+ local function buildPlaza(root: Model)
+ 	local m = model(root, "Plaza")
+-	local deck = disc(m, CENTER, PLAZA_R * 2, WorldLayout.STATION_DECK_SIZE.Y, { Name = "Deck", Color = C.Deck, Material = Enum.Material.Metal }, true)
++	local deck = disc(m, CENTER, PLAZA_R * 2, WorldLayout.STATION_DECK_SIZE.Y, { Name = "Deck", Color = H.Plate, Material = Enum.Material.DiamondPlate }, true)
+ 	deck.CanQuery = true
+-	-- glowing edge band around the deck rim
+-	disc(m, CENTER + Vector3.new(0, 1.2, 0), PLAZA_R * 2 + 1.2, 1.2, { Name = "RimBand", Color = C.Violet, Material = Enum.Material.Neon })
+-	-- inner inlay with a 1-stud cyan ring (neon disc underneath a slightly smaller inlay disc)
+-	disc(m, Vector3.new(CENTER.X, TOP + 0.08, CENTER.Z), 132, 0.16, { Name = "InlayRing", Color = C.Cyan, Material = Enum.Material.Neon })
+-	disc(m, Vector3.new(CENTER.X, TOP + 0.12, CENTER.Z), 130, 0.2, { Name = "Inlay", Color = Color3.fromRGB(46, 52, 72), Material = Enum.Material.SmoothPlastic })
+-	disc(m, Vector3.new(CENTER.X, TOP + 0.2, CENTER.Z), 36, 0.16, { Name = "ReactorRing", Color = C.Violet, Material = Enum.Material.Neon })
+-	disc(m, Vector3.new(CENTER.X, TOP + 0.24, CENTER.Z), 34, 0.2, { Name = "ReactorInlay", Color = C.HullLight, Material = Enum.Material.Metal })
++	-- steel edge band around the deck rim
++	disc(m, CENTER + Vector3.new(0, 1.2, 0), PLAZA_R * 2 + 1.2, 1.2, { Name = "RimBand", Color = H.SteelLight, Material = Enum.Material.Metal })
++	-- inner inlay framed by a painted safety ring (yellow disc underneath a slightly smaller inlay disc)
++	disc(m, Vector3.new(CENTER.X, TOP + 0.08, CENTER.Z), 132, 0.16, { Name = "InlayRing", Color = H.Hazard, Material = Enum.Material.SmoothPlastic })
++	disc(m, Vector3.new(CENTER.X, TOP + 0.12, CENTER.Z), 130, 0.2, { Name = "Inlay", Color = H.Gunmetal, Material = Enum.Material.SmoothPlastic })
++	disc(m, Vector3.new(CENTER.X, TOP + 0.2, CENTER.Z), 36, 0.16, { Name = "ReactorRing", Color = H.Paint, Material = Enum.Material.SmoothPlastic })
++	disc(m, Vector3.new(CENTER.X, TOP + 0.24, CENTER.Z), 34, 0.2, { Name = "ReactorInlay", Color = H.Steel, Material = Enum.Material.Metal })
+ 
+-	-- floor guide lines: reactor -> each dock, in that slot's colour
++	-- painted floor guide lines: reactor -> each dock, in that slot's colour
+ 	for slot = 1, WorldLayout.SLOT_COUNT do
+ 		local a = (slot - 1) * 360 / WorldLayout.SLOT_COUNT
+-		local mid = polar(52, a, TOP + 0.3)
+-		neon(m, {
++		local mid = polar(52, a, TOP + 0.12)
++		paint(m, {
+ 			Name = "Guide_" .. slot,
+-			Size = Vector3.new(0.12, 0.6, 64),
+-			CFrame = CFrame.lookAt(mid, polar(100, a, TOP + 0.3)),
++			Size = Vector3.new(0.9, 0.4, 64),
++			CFrame = CFrame.lookAt(mid, polar(100, a, TOP + 0.12)),
+ 			Color = VisualStyle.slotColor(slot),
+-			Transparency = 0.15,
+ 		})
+ 	end
+ 
+-	-- perimeter railing (glass + neon cap), open where docks attach
++	-- perimeter railing (glass + steel handrail), open where docks attach
+ 	local rail = model(m, "Railing")
+ 	local segs = 72
+ 	for i = 1, segs do
+@@ -215,11 +290,11 @@
+ 			local len = 2 * math.pi * (PLAZA_R - 0.8) / segs * 1.02
+ 			local cf = CFrame.lookAt(polar(PLAZA_R - 0.8, aDeg, TOP + 1.4), Vector3.new(CENTER.X, TOP + 1.4, CENTER.Z))
+ 			part(rail, { Name = "Glass", Size = Vector3.new(len, 2.8, 0.4), CFrame = cf, Material = Enum.Material.Glass, Color = C.Glass, Transparency = 0.55, CastShadow = false, CanQuery = false })
+-			neon(rail, { Name = "Cap", Size = Vector3.new(len, 0.25, 0.5), CFrame = cf * CFrame.new(0, 1.5, 0), Color = C.Cyan })
++			trim(rail, { Name = "Cap", Size = Vector3.new(len, 0.25, 0.5), CFrame = cf * CFrame.new(0, 1.5, 0), Color = H.SteelLight })
+ 		end
+ 	end
+ 
+-	-- spawn pad (the SpawnLocation is required by LoadCharacter; CharacterService places precisely)
++	-- hub spawn pad: fallback only (players spawn on their own planets; CharacterService places precisely)
+ 	local spawnCf = WorldLayout.getStationSpawn()
+ 	local spawn = Instance.new("SpawnLocation")
+ 	spawn.Name = "PF_StationSpawn"
+@@ -232,34 +307,35 @@
+ 	spawn.Neutral = true
+ 	spawn.Duration = 0
+ 	spawn.Material = Enum.Material.SmoothPlastic
+-	spawn.Color = C.HullLight
+-	spawn.Transparency = 1 -- only the neon ring marks the spawn
++	spawn.Color = H.Steel
++	spawn.Transparency = 1 -- only the painted ring marks the spawn
+ 	spawn.TopSurface = Enum.SurfaceType.Smooth
+ 	spawn.Parent = m
+-	disc(m, Vector3.new(spawnCf.Position.X, TOP + 0.28, spawnCf.Position.Z), 9, 0.12, { Name = "SpawnRing", Color = C.Cyan, Material = Enum.Material.Glass, Transparency = 0.3 })
++	disc(m, Vector3.new(spawnCf.Position.X, TOP + 0.28, spawnCf.Position.Z), 9, 0.12, { Name = "SpawnRing", Color = H.Paint, Material = Enum.Material.SmoothPlastic })
+ end
+ 
+ local function buildReactor(root: Model)
+ 	local m = model(root, "Reactor")
+-	local base = disc(m, Vector3.new(CENTER.X, TOP + 2, CENTER.Z), 26, 4, { Name = "Pedestal", Color = C.Hull }, true)
++	local base = disc(m, Vector3.new(CENTER.X, TOP + 2, CENTER.Z), 26, 4, { Name = "Pedestal", Color = H.Gunmetal }, true)
+ 	base.CanQuery = true
+-	disc(m, Vector3.new(CENTER.X, TOP + 2.4, CENTER.Z), 26.8, 0.6, { Name = "PedestalBand", Color = C.Violet, Material = Enum.Material.Neon })
+-	disc(m, Vector3.new(CENTER.X, TOP + 6, CENTER.Z), 18, 4, { Name = "Tier", Color = C.HullLight }, true)
+-	part(m, { Name = "Column", Shape = Enum.PartType.Cylinder, Size = Vector3.new(40, 7, 7), CFrame = CFrame.new(CENTER.X, TOP + 28, CENTER.Z) * UPRIGHT, Material = Enum.Material.Glass, Color = C.Violet, Transparency = 0.45, CastShadow = false })
++	disc(m, Vector3.new(CENTER.X, TOP + 2.4, CENTER.Z), 26.8, 0.6, { Name = "PedestalBand", Color = H.Hazard, Material = Enum.Material.SmoothPlastic })
++	disc(m, Vector3.new(CENTER.X, TOP + 6, CENTER.Z), 18, 4, { Name = "Tier", Color = H.Steel }, true)
++	part(m, { Name = "Column", Shape = Enum.PartType.Cylinder, Size = Vector3.new(40, 7, 7), CFrame = CFrame.new(CENTER.X, TOP + 28, CENTER.Z) * UPRIGHT, Material = Enum.Material.Glass, Color = Color3.fromRGB(150, 168, 186), Transparency = 0.5, CastShadow = false })
+ 	local corePos = Vector3.new(CENTER.X, TOP + 28, CENTER.Z)
+-	local core = neon(m, { Name = "Core", Shape = Enum.PartType.Ball, Size = Vector3.one * 16, CFrame = CFrame.new(corePos), Color = C.Reactor })
+-	light(core, C.Reactor, 60, 3)
+-	deco(m, { Name = "Shell", Shape = Enum.PartType.Ball, Size = Vector3.one * 22, CFrame = CFrame.new(corePos), Material = Enum.Material.ForceField, Color = Color3.fromRGB(205, 150, 255) })
++	-- drive core: shimmering ForceField sphere lit from inside (no Neon)
++	local core = trim(m, { Name = "Core", Shape = Enum.PartType.Ball, Size = Vector3.one * 16, CFrame = CFrame.new(corePos), Material = Enum.Material.ForceField, Color = H.Core })
++	light(core, H.Core, 56, 2.2)
++	deco(m, { Name = "Shell", Shape = Enum.PartType.Ball, Size = Vector3.one * 22, CFrame = CFrame.new(corePos), Material = Enum.Material.ForceField, Color = Color3.fromRGB(196, 206, 218) })
+ 
+-	-- containment rings (client spins them via PFSpin)
++	-- containment rings: machined steel (client spins them via PFSpin)
+ 	local ringDefs = {
+-		{ r = 14.5, tilt = CFrame.Angles(math.rad(18), 0, 0), color = C.Cyan, spin = 0.6 },
+-		{ r = 17, tilt = CFrame.Angles(0, 0, math.rad(-24)), color = C.Violet, spin = -0.45 },
+-		{ r = 19.5, tilt = CFrame.Angles(math.rad(-10), 0, math.rad(12)), color = C.Magenta, spin = 0.3 },
++		{ r = 14.5, tilt = CFrame.Angles(math.rad(18), 0, 0), color = H.SteelLight, spin = 0.6 },
++		{ r = 17, tilt = CFrame.Angles(0, 0, math.rad(-24)), color = H.Steel, spin = -0.45 },
++		{ r = 19.5, tilt = CFrame.Angles(math.rad(-10), 0, math.rad(12)), color = H.Gunmetal, spin = 0.3 },
+ 	}
+ 	for i, d in ringDefs do
+ 		local rm = model(m, "Ring" .. i)
+-		ring(rm, CFrame.new(corePos) * d.tilt, d.r, 26, Vector3.new(1.1, 0.7, 0), { Material = Enum.Material.Neon, Color = d.color })
++		ring(rm, CFrame.new(corePos) * d.tilt, d.r, 26, Vector3.new(1.1, 0.7, 0), { Material = Enum.Material.Metal, Color = d.color })
+ 		rm:SetAttribute("PFSpin", d.spin)
+ 		rm:SetAttribute("PFSpinAxis", (CFrame.new() * d.tilt).UpVector)
+ 	end
+@@ -267,8 +343,8 @@
+ 	-- cage pylons + top cap + spire
+ 	for k = 0, 3 do
+ 		local a = 45 + k * 90
+-		local p = part(m, { Name = "Pylon", Size = Vector3.new(1.6, 42, 1.6), CFrame = CFrame.new(polar(10.5, a, TOP + 29)), Color = C.HullLight })
+-		neon(m, { Name = "PylonStrip", Size = Vector3.new(0.3, 38, 0.3), CFrame = p.CFrame * CFrame.new(0, 0, 0) * CFrame.new((CENTER - p.Position).Unit * 0.9), Color = C.Cyan })
++		local p = part(m, { Name = "Pylon", Size = Vector3.new(1.6, 42, 1.6), CFrame = CFrame.new(polar(10.5, a, TOP + 29)), Color = H.Steel })
++		trim(m, { Name = "PylonStrip", Size = Vector3.new(0.3, 38, 0.3), CFrame = p.CFrame * CFrame.new(0, 0, 0) * CFrame.new((CENTER - p.Position).Unit * 0.9), Color = H.Gunmetal })
+ 		-- energy beam from pylon to core
+ 		local a0 = Instance.new("Attachment")
+ 		a0.Position = Vector3.new(0, -4, 0)
+@@ -277,41 +353,43 @@
+ 		a1.Parent = core
+ 		local b = Instance.new("Beam")
+ 		b.Attachment0, b.Attachment1 = a0, a1
+-		b.Color = ColorSequence.new(C.Violet, C.Magenta)
+-		b.LightEmission = 1
+-		b.Width0, b.Width1 = 0.4, 1.4
+-		b.Transparency = NumberSequence.new(0.35)
++		b.Color = ColorSequence.new(H.Lamp, H.Core)
++		b.LightEmission = 0.4
++		b.Width0, b.Width1 = 0.3, 1.1
++		b.Transparency = NumberSequence.new(0.6)
+ 		b.FaceCamera = true
+ 		b.Parent = p
+ 	end
+-	disc(m, Vector3.new(CENTER.X, TOP + 51, CENTER.Z), 26, 2.4, { Name = "Cap", Color = C.Hull }, true)
+-	disc(m, Vector3.new(CENTER.X, TOP + 51, CENTER.Z), 26.8, 0.5, { Name = "CapBand", Color = C.Cyan, Material = Enum.Material.Neon })
+-	part(m, { Name = "Spire", Shape = Enum.PartType.Cylinder, Size = Vector3.new(26, 1.4, 1.4), CFrame = CFrame.new(CENTER.X, TOP + 65, CENTER.Z) * UPRIGHT, Color = C.HullLight })
+-	neon(m, { Name = "SpireTip", Shape = Enum.PartType.Ball, Size = Vector3.one * 3, CFrame = CFrame.new(CENTER.X, TOP + 78.5, CENTER.Z), Color = C.Cyan })
++	disc(m, Vector3.new(CENTER.X, TOP + 51, CENTER.Z), 26, 2.4, { Name = "Cap", Color = H.Gunmetal }, true)
++	disc(m, Vector3.new(CENTER.X, TOP + 51, CENTER.Z), 26.8, 0.5, { Name = "CapBand", Color = H.SteelLight, Material = Enum.Material.Metal })
++	part(m, { Name = "Spire", Shape = Enum.PartType.Cylinder, Size = Vector3.new(26, 1.4, 1.4), CFrame = CFrame.new(CENTER.X, TOP + 65, CENTER.Z) * UPRIGHT, Color = H.Steel })
++	-- red navigation beacon (glass lens)
++	trim(m, { Name = "SpireTip", Shape = Enum.PartType.Ball, Size = Vector3.one * 3, CFrame = CFrame.new(CENTER.X, TOP + 78.5, CENTER.Z), Material = Enum.Material.Glass, Color = Color3.fromRGB(230, 60, 52) })
+ end
+ 
+ local function buildHull(root: Model)
+ 	local m = model(root, "Hull")
+ 	local tiers = {
+-		{ d = 150, h = 8, y = -7, band = C.Cyan },
+-		{ d = 118, h = 12, y = -17, band = C.Violet },
+-		{ d = 80, h = 16, y = -31, band = C.Cyan },
+-		{ d = 44, h = 22, y = -50, band = C.Violet },
++		{ d = 150, h = 8, y = -7, band = H.SteelLight },
++		{ d = 118, h = 12, y = -17, band = H.Steel },
++		{ d = 80, h = 16, y = -31, band = H.SteelLight },
++		{ d = 44, h = 22, y = -50, band = H.Steel },
+ 	}
+ 	for i, t in tiers do
+-		local p = disc(m, CENTER + Vector3.new(0, t.y, 0), t.d, t.h, { Name = "Tier" .. i, Color = if i % 2 == 1 then C.Hull else C.HullLight }, true)
++		local p = disc(m, CENTER + Vector3.new(0, t.y, 0), t.d, t.h, { Name = "Tier" .. i, Color = if i % 2 == 1 then H.Gunmetal else H.Steel }, true)
+ 		p.CanQuery = false
+-		disc(m, CENTER + Vector3.new(0, t.y, 0), t.d + 1, 1, { Name = "Band" .. i, Color = t.band, Material = Enum.Material.Neon })
++		disc(m, CENTER + Vector3.new(0, t.y, 0), t.d + 1, 1, { Name = "Band" .. i, Color = t.band, Material = Enum.Material.Metal })
+ 	end
+-	local tip = neon(m, { Name = "Exhaust", Shape = Enum.PartType.Ball, Size = Vector3.one * 20, CFrame = CFrame.new(CENTER + Vector3.new(0, -62, 0)), Color = C.Reactor })
+-	light(tip, C.Reactor, 50, 2)
++	-- engine exhaust glow (ForceField, not Neon)
++	local tip = trim(m, { Name = "Exhaust", Shape = Enum.PartType.Ball, Size = Vector3.one * 20, CFrame = CFrame.new(CENTER + Vector3.new(0, -62, 0)), Material = Enum.Material.ForceField, Color = H.Core })
++	light(tip, H.Core, 50, 1.6)
+ 	-- fins between the docks
+ 	for k = 0, 7 do
+ 		local a = 22.5 + k * 45
+ 		local pos = polar(62, a, CENTER.Y - 20)
+ 		local cf = CFrame.lookAt(pos, Vector3.new(CENTER.X, pos.Y, CENTER.Z))
+-		part(m, { ClassName = "WedgePart", Name = "Fin", Size = Vector3.new(2, 28, 44), CFrame = cf * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(math.pi, 0, 0), Color = C.HullLight, CanQuery = false })
+-		neon(m, { Name = "FinLight", Size = Vector3.new(0.4, 0.4, 30), CFrame = cf * CFrame.new(0, -12, 0) * CFrame.Angles(math.rad(-18), 0, 0), Color = C.Violet })
++		part(m, { ClassName = "WedgePart", Name = "Fin", Size = Vector3.new(2, 28, 44), CFrame = cf * CFrame.Angles(0, math.pi, 0) * CFrame.Angles(math.pi, 0, 0), Color = H.Steel, CanQuery = false })
++		trim(m, { Name = "FinLight", Size = Vector3.new(0.4, 0.4, 30), CFrame = cf * CFrame.new(0, -12, 0) * CFrame.Angles(math.rad(-18), 0, 0), Color = H.Gunmetal })
+ 	end
+ end
+ 
+@@ -324,36 +402,36 @@
+ 	local function at(r: number, x: number, y: number): CFrame
+ 		return base * CFrame.new(x, y, -r)
+ 	end
+-	local bridge = part(m, { Name = "Bridge", Size = Vector3.new(16, 6, 38), CFrame = at(97, 0, -3), Color = C.Deck })
++	local bridge = part(m, { Name = "Bridge", Size = Vector3.new(16, 6, 38), CFrame = at(97, 0, -3), Color = H.Plate, Material = Enum.Material.DiamondPlate })
+ 	bridge.CanQuery = true
+ 	for _, x in { -7.7, 7.7 } do
+-		neon(m, { Name = "EdgeLight", Size = Vector3.new(0.4, 0.3, 36), CFrame = at(98, x, 0.15), Color = color })
++		paint(m, { Name = "EdgeLight", Size = Vector3.new(0.4, 0.3, 36), CFrame = at(98, x, 0.15), Color = color })
+ 		part(m, { Name = "Rail", Size = Vector3.new(0.4, 2.8, 30), CFrame = at(99, x * 1.06, 1.4), Material = Enum.Material.Glass, Color = C.Glass, Transparency = 0.55, CastShadow = false, CanQuery = false })
+-		neon(m, { Name = "RailCap", Size = Vector3.new(0.5, 0.25, 30), CFrame = at(99, x * 1.06, 2.9), Color = C.Cyan })
+-		part(m, { Name = "GatePillar", Size = Vector3.new(2, 16, 2), CFrame = at(113, x * 0.92, 8), Color = C.HullLight, CanQuery = false })
+-		neon(m, { Name = "GatePillarLight", Size = Vector3.new(0.4, 14, 0.4), CFrame = at(113, x * 0.92 - math.sign(x) * 1.1, 8), Color = color })
++		trim(m, { Name = "RailCap", Size = Vector3.new(0.5, 0.25, 30), CFrame = at(99, x * 1.06, 2.9), Color = H.SteelLight })
++		part(m, { Name = "GatePillar", Size = Vector3.new(2, 16, 2), CFrame = at(113, x * 0.92, 8), Color = H.Steel, CanQuery = false })
++		paint(m, { Name = "GatePillarLight", Size = Vector3.new(0.4, 14, 0.4), CFrame = at(113, x * 0.92 - math.sign(x) * 1.1, 8), Color = color })
+ 	end
+-	local beam = part(m, { Name = "GateBeam", Size = Vector3.new(17, 3.2, 2.2), CFrame = at(113, 0, 17.4), Color = C.Hull, CanQuery = false })
++	local beam = part(m, { Name = "GateBeam", Size = Vector3.new(17, 3.2, 2.2), CFrame = at(113, 0, 17.4), Color = H.Gunmetal, CanQuery = false })
+ 	sign(beam, Enum.NormalId.Back, string.format("PLANET %02d", slot), "UNCLAIMED", color, 24)
+-	neon(m, { Name = "GateBeamLight", Size = Vector3.new(15, 0.3, 0.3), CFrame = at(112, 0, 15.6), Color = color })
++	trim(m, { Name = "GateBeamLight", Size = Vector3.new(15, 0.3, 0.3), CFrame = at(112, 0, 15.6), Color = H.SteelLight })
+ 	local padPos = WorldLayout.getStationPadPosition(slot)
+-	local pad = disc(m, padPos + Vector3.new(0, 0.12, 0), 10, 0.2, { Name = "WarpPad", Color = color, Material = Enum.Material.Neon, Transparency = 0.3 })
++	local pad = disc(m, padPos + Vector3.new(0, 0.12, 0), 10, 0.2, { Name = "WarpPad", Color = color, Material = Enum.Material.SmoothPlastic, Transparency = 0.1 })
+ 	pad:SetAttribute("PFWarpTarget", slot)
+-	disc(m, padPos + Vector3.new(0, 0.08, 0), 11.5, 0.12, { Name = "WarpPadRing", Color = C.Text, Material = Enum.Material.Neon, Transparency = 0.3 })
++	disc(m, padPos + Vector3.new(0, 0.08, 0), 11.5, 0.12, { Name = "WarpPadRing", Color = H.Hazard, Material = Enum.Material.SmoothPlastic })
+ 	sparkles(pad :: BasePart, color, 5, 6, 0.8)
+ end
+ 
+ local function districtFloor(m: Model, cf: CFrame, diameter: number, accent: Color3)
+-	local f = disc(m, cf.Position + Vector3.new(0, 0.3 - (cf.Position.Y - TOP), 0), diameter, 0.6, { Name = "Floor", Color = C.Panel, Material = Enum.Material.SmoothPlastic }, true)
++	local f = disc(m, cf.Position + Vector3.new(0, 0.3 - (cf.Position.Y - TOP), 0), diameter, 0.6, { Name = "Floor", Color = H.Gunmetal, Material = Enum.Material.SmoothPlastic }, true)
+ 	f.CanQuery = true
+-	disc(m, Vector3.new(cf.Position.X, TOP + 0.25, cf.Position.Z), diameter + 0.8, 0.4, { Name = "FloorRing", Color = accent, Material = Enum.Material.Neon })
++	disc(m, Vector3.new(cf.Position.X, TOP + 0.25, cf.Position.Z), diameter + 0.8, 0.4, { Name = "FloorRing", Color = accent, Material = Enum.Material.SmoothPlastic })
+ end
+ 
+ local function signPost(m: Model, cf: CFrame, title: string, subtitle: string, accent: Color3)
+-	local board = part(m, { Name = "SignBoard", Size = Vector3.new(13, 3.2, 0.5), CFrame = cf, Color = C.Hull, CanQuery = false })
++	local board = part(m, { Name = "SignBoard", Size = Vector3.new(13, 3.2, 0.5), CFrame = cf, Color = H.Gunmetal, CanQuery = false })
+ 	sign(board, Enum.NormalId.Front, title, subtitle, accent)
+ 	for _, x in { -5.5, 5.5 } do
+-		part(m, { Name = "SignLeg", Size = Vector3.new(0.5, cf.Position.Y - TOP, 0.5), CFrame = cf * CFrame.new(x, -(cf.Position.Y - TOP) / 2 - 1.6, 0.4), Color = C.HullLight, CanQuery = false })
++		part(m, { Name = "SignLeg", Size = Vector3.new(0.5, cf.Position.Y - TOP, 0.5), CFrame = cf * CFrame.new(x, -(cf.Position.Y - TOP) / 2 - 1.6, 0.4), Color = H.Steel, CanQuery = false })
+ 	end
+ end
+ 
+@@ -364,15 +442,15 @@
+ 	part(m, { Name = "Dome", Shape = Enum.PartType.Ball, Size = Vector3.one * 22, CFrame = cf, Material = Enum.Material.Glass, Color = C.Glass, Transparency = 0.6, CastShadow = false })
+ 	for k = 0, 5 do
+ 		local ribCf = cf * CFrame.Angles(0, k * math.pi / 6, 0)
+-		ring(m, ribCf * CFrame.Angles(0, 0, math.pi / 2), 11.1, 14, Vector3.new(0.35, 0.35, 0), { Material = Enum.Material.Neon, Color = C.Cyan, Transparency = 0.2 })
++		ring(m, ribCf * CFrame.Angles(0, 0, math.pi / 2), 11.1, 14, Vector3.new(0.35, 0.35, 0), { Material = Enum.Material.Metal, Color = H.SteelLight })
+ 	end
+-	disc(m, cf.Position + Vector3.new(0, 1.8, 0), 5, 3, { Name = "Pedestal", Color = C.Hull }, true)
++	disc(m, cf.Position + Vector3.new(0, 1.8, 0), 5, 3, { Name = "Pedestal", Color = H.Gunmetal }, true)
+ 	local globe = model(m, "Globe")
+ 	part(globe, { Name = "Planet", Shape = Enum.PartType.Ball, Size = Vector3.one * 6, CFrame = cf + Vector3.new(0, 7, 0), Material = Enum.Material.Rock, Color = C.RockBase, CanQuery = false })
+-	ring(globe, (cf + Vector3.new(0, 7, 0)) * CFrame.Angles(math.rad(20), 0, 0), 4.6, 18, Vector3.new(0.25, 0.25, 0), { Material = Enum.Material.Neon, Color = C.Cyan })
++	ring(globe, (cf + Vector3.new(0, 7, 0)) * CFrame.Angles(math.rad(20), 0, 0), 4.6, 18, Vector3.new(0.25, 0.25, 0), { Material = Enum.Material.Metal, Color = H.SteelLight })
+ 	globe:SetAttribute("PFSpin", 0.35)
+ 	globe:SetAttribute("PFSpinAxis", Vector3.yAxis)
+-	light(m:FindFirstChild("Pedestal") :: BasePart, C.Cyan, 26, 1.6)
++	light(m:FindFirstChild("Pedestal") :: BasePart, C.Cyan, 22, 1.1)
+ 	signPost(m, cf * CFrame.new(0, 4.6, -14), "DNA LAB", "Evolve your planet · open the DNA LAB from your HUD", C.Cyan)
+ end
+ 
+@@ -383,37 +461,37 @@
+ 	-- containment frame
+ 	local frameCf = cf * CFrame.new(0, 0, 3)
+ 	for _, o in { Vector3.new(-4, 0, -4), Vector3.new(4, 0, -4), Vector3.new(-4, 0, 4), Vector3.new(4, 0, 4) } do
+-		part(m, { Name = "FramePost", Size = Vector3.new(0.9, 12, 0.9), CFrame = frameCf * CFrame.new(o + Vector3.new(0, 6.6, 0)), Color = C.HullLight })
+-		neon(m, { Name = "FrameLight", Size = Vector3.new(0.25, 10, 0.25), CFrame = frameCf * CFrame.new(o * 0.9 + Vector3.new(0, 6.6, 0)), Color = Color3.fromRGB(255, 160, 70) })
++		part(m, { Name = "FramePost", Size = Vector3.new(0.9, 12, 0.9), CFrame = frameCf * CFrame.new(o + Vector3.new(0, 6.6, 0)), Color = H.Steel })
++		paint(m, { Name = "FrameLight", Size = Vector3.new(0.25, 10, 0.25), CFrame = frameCf * CFrame.new(o * 0.9 + Vector3.new(0, 6.6, 0)), Color = H.Hazard })
+ 	end
+-	part(m, { Name = "FrameTop", Size = Vector3.new(9.8, 0.8, 9.8), CFrame = frameCf * CFrame.new(0, 12.6, 0), Color = C.Hull, CanQuery = false })
++	part(m, { Name = "FrameTop", Size = Vector3.new(9.8, 0.8, 9.8), CFrame = frameCf * CFrame.new(0, 12.6, 0), Color = H.Gunmetal, CanQuery = false })
+ 	local sample = model(m, "MeteorSample")
+ 	local mc = frameCf * CFrame.new(0, 6.5, 0)
+ 	for i, s in { Vector3.new(4, 3.4, 3.6), Vector3.new(3, 3, 3.2), Vector3.new(2.6, 2.4, 2.8), Vector3.new(2.2, 2, 2.4) } do
+ 		local off = CFrame.Angles(i * 0.9, i * 1.7, i * 0.6) * CFrame.new(i * 0.25, 0, -i * 0.2)
+ 		part(sample, { Name = "Rock", Size = s, CFrame = mc * off, Material = Enum.Material.Basalt, Color = Color3.fromRGB(58, 52, 50), CanCollide = false, CanQuery = false })
+ 	end
+-	neon(sample, { Name = "Vein", Size = Vector3.new(0.25, 3.6, 0.25), CFrame = mc * CFrame.Angles(0.4, 0, 0.7), Color = Color3.fromRGB(255, 150, 60) })
+-	neon(sample, { Name = "Vein", Size = Vector3.new(0.25, 3, 0.25), CFrame = mc * CFrame.Angles(-0.6, 0.8, 0.2) * CFrame.new(0.6, 0, 0), Color = C.Cyan })
++	trim(sample, { Name = "Vein", Size = Vector3.new(0.25, 3.6, 0.25), CFrame = mc * CFrame.Angles(0.4, 0, 0.7), Material = Enum.Material.Glass, Color = Color3.fromRGB(255, 150, 60) })
++	trim(sample, { Name = "Vein", Size = Vector3.new(0.25, 3, 0.25), CFrame = mc * CFrame.Angles(-0.6, 0.8, 0.2) * CFrame.new(0.6, 0, 0), Material = Enum.Material.Glass, Color = C.Cyan })
+ 	sample:SetAttribute("PFSpin", 0.25)
+ 	sample:SetAttribute("PFSpinAxis", Vector3.new(0.2, 1, 0.1).Unit)
+ 	-- consoles
+ 	for _, x in { -6.5, 6.5 } do
+-		local desk = part(m, { Name = "Console", Size = Vector3.new(4.5, 3.2, 2.4), CFrame = cf * CFrame.new(x, 1.9, -6.5) * CFrame.Angles(0, math.rad(x > 0 and 20 or -20), 0), Color = C.HullLight })
+-		neon(m, { Name = "Screen", Size = Vector3.new(3.8, 0.12, 1.8), CFrame = desk.CFrame * CFrame.new(0, 1.65, 0) * CFrame.Angles(math.rad(-20), 0, 0), Color = C.Cyan, Transparency = 0.2 })
++		local desk = part(m, { Name = "Console", Size = Vector3.new(4.5, 3.2, 2.4), CFrame = cf * CFrame.new(x, 1.9, -6.5) * CFrame.Angles(0, math.rad(x > 0 and 20 or -20), 0), Color = H.Steel })
++		trim(m, { Name = "Screen", Size = Vector3.new(3.8, 0.12, 1.8), CFrame = desk.CFrame * CFrame.new(0, 1.65, 0) * CFrame.Angles(math.rad(-20), 0, 0), Material = Enum.Material.Glass, Color = H.Screen, Transparency = 0.1 })
+ 	end
+-	light(m:FindFirstChild("FrameTop") :: BasePart, Color3.fromRGB(255, 170, 90), 24, 1.6)
++	light(m:FindFirstChild("FrameTop") :: BasePart, Color3.fromRGB(255, 196, 140), 22, 1.2)
+ 	signPost(m, cf * CFrame.new(0, 4.6, -12.5), "METEOR RESEARCH", "Sample analysis terminal", Color3.fromRGB(255, 170, 80))
+ end
+ 
+ local function buildHologram(root: Instance)
+ 	local m = model(root, "PlanetHologram")
+ 	local cf = facingCenter(56, 157.5, TOP)
+-	disc(m, cf.Position + Vector3.new(0, 0.9, 0), 13, 1.8, { Name = "Projector", Color = C.Hull }, true)
+-	disc(m, cf.Position + Vector3.new(0, 1.85, 0), 9, 0.15, { Name = "Emitter", Color = C.Cyan, Material = Enum.Material.Neon })
++	disc(m, cf.Position + Vector3.new(0, 0.9, 0), 13, 1.8, { Name = "Projector", Color = H.Gunmetal }, true)
++	disc(m, cf.Position + Vector3.new(0, 1.85, 0), 9, 0.15, { Name = "Emitter", Color = H.SteelLight, Material = Enum.Material.Metal })
+ 	local holoCenter = cf.Position + Vector3.new(0, 10, 0)
+-	local star = neon(m, { Name = "HoloStar", Shape = Enum.PartType.Ball, Size = Vector3.one * 2.6, CFrame = CFrame.new(holoCenter), Color = C.Reactor })
+-	light(star, C.Cyan, 22, 1.4)
++	local star = trim(m, { Name = "HoloStar", Shape = Enum.PartType.Ball, Size = Vector3.one * 2.6, CFrame = CFrame.new(holoCenter), Material = Enum.Material.ForceField, Color = H.Core })
++	light(star, C.Cyan, 20, 1.1)
+ 	-- projection cone (beam)
+ 	local a0 = Instance.new("Attachment")
+ 	a0.Parent = m:FindFirstChild("Emitter") :: BasePart
+@@ -428,26 +506,61 @@
+ 	b.FaceCamera = true
+ 	b.Parent = star
+ 	local orbit = model(m, "HoloPlanets")
+-	ring(orbit, CFrame.new(holoCenter), 6, 28, Vector3.new(0.12, 0.12, 0), { Material = Enum.Material.Neon, Color = C.Cyan, Transparency = 0.5 })
++	ring(orbit, CFrame.new(holoCenter), 6, 28, Vector3.new(0.12, 0.12, 0), { Material = Enum.Material.ForceField, Color = C.Cyan, Transparency = 0.3 })
+ 	for slot = 1, WorldLayout.SLOT_COUNT do
+ 		local ang = WorldLayout.getSlotAngle(slot)
+ 		local p = deco(orbit, { Name = "Holo_" .. slot, Shape = Enum.PartType.Ball, Size = Vector3.one * 1.6, CFrame = CFrame.new(holoCenter + Vector3.new(math.cos(ang) * 6, 0, math.sin(ang) * 6)), Material = Enum.Material.ForceField, Color = VisualStyle.slotColor(slot) })
+ 		p:SetAttribute("PFSlot", slot)
++		-- owner tag (text written by HubService)
++		local tag = Instance.new("BillboardGui")
++		tag.Name = "OwnerTag"
++		tag.Size = UDim2.fromOffset(120, 22)
++		tag.StudsOffset = Vector3.new(0, 1.7, 0)
++		tag.MaxDistance = 80
++		tag.LightInfluence = 0
++		local t = label(tag, "Text", string.format("%02d · open", slot), UDim2.fromScale(0, 0), UDim2.fromScale(1, 1), C.Text, Enum.Font.GothamBold, { TextXAlignment = Enum.TextXAlignment.Center, TextStrokeTransparency = 0.4 })
++		t.TextColor3 = VisualStyle.slotColor(slot):Lerp(Color3.new(1, 1, 1), 0.45)
++		tag.Parent = p
+ 	end
+ 	orbit:SetAttribute("PFSpin", 0.12)
+ 	orbit:SetAttribute("PFSpinAxis", Vector3.yAxis)
+-	signPost(m, cf * CFrame.new(0, 4.6, -10), "PLANET NETWORK", "Live map of the 8 worlds", C.Cyan)
++
++	-- PLANET REGISTRY: who owns each of the 8 worlds (rows written live by HubService)
++	local boardCf = cf * CFrame.new(0, 5.6, 9.5)
++	local _, body = screenPart(m, "RegistryBoard", boardCf, Vector2.new(13, 7.4), 40, C.Cyan)
++	label(body, "Title", "PLANET REGISTRY", UDim2.fromScale(0.04, 0.03), UDim2.fromScale(0.92, 0.13), C.Cyan, Enum.Font.GothamBlack, { TextXAlignment = Enum.TextXAlignment.Center })
++	for slot = 1, WorldLayout.SLOT_COUNT do
++		local y = 0.19 + (slot - 1) * 0.1
++		local row = Instance.new("Frame")
++		row.Name = "Row_" .. slot
++		row.BackgroundTransparency = 1
++		row.Position = UDim2.fromScale(0.04, y)
++		row.Size = UDim2.fromScale(0.92, 0.088)
++		row.Parent = body
++		local sw = Instance.new("Frame")
++		sw.Name = "Swatch"
++		sw.BorderSizePixel = 0
++		sw.BackgroundColor3 = VisualStyle.slotColor(slot)
++		sw.Position = UDim2.fromScale(0, 0.15)
++		sw.Size = UDim2.fromScale(0.025, 0.7)
++		sw.Parent = row
++		label(row, "Planet", string.format("PLANET %02d", slot), UDim2.fromScale(0.05, 0), UDim2.fromScale(0.3, 1), C.Text, Enum.Font.GothamBold)
++		label(row, "Owner", "open", UDim2.fromScale(0.38, 0), UDim2.fromScale(0.62, 1), H.SteelLight, Enum.Font.GothamMedium)
++	end
++	for _, x in { -5.5, 5.5 } do
++		part(m, { Name = "BoardLeg", Size = Vector3.new(0.5, 1.9, 0.5), CFrame = boardCf * CFrame.new(x, -4.65, 0.4), Color = H.Steel, CanQuery = false })
++	end
+ end
+ 
+ local function buildRiftPortal(root: Instance)
+ 	local m = model(root, "RiftPortal")
+ 	local cf = facingCenter(58, 202.5, TOP)
+-	disc(m, cf.Position + Vector3.new(0, 0.5, 0), 24, 1, { Name = "Step1", Color = C.Panel, Material = Enum.Material.SmoothPlastic }, true).CanQuery = true
+-	disc(m, cf.Position + Vector3.new(0, 1.5, 0), 17, 1, { Name = "Step2", Color = C.Hull }, true).CanQuery = true
+-	disc(m, cf.Position + Vector3.new(0, 1.06, 0), 24.8, 0.3, { Name = "StepRing", Color = C.Magenta, Material = Enum.Material.Neon })
++	disc(m, cf.Position + Vector3.new(0, 0.5, 0), 24, 1, { Name = "Step1", Color = H.Gunmetal, Material = Enum.Material.SmoothPlastic }, true).CanQuery = true
++	disc(m, cf.Position + Vector3.new(0, 1.5, 0), 17, 1, { Name = "Step2", Color = H.Steel }, true).CanQuery = true
++	disc(m, cf.Position + Vector3.new(0, 1.06, 0), 24.8, 0.3, { Name = "StepRing", Color = H.Hazard, Material = Enum.Material.SmoothPlastic })
+ 	local ringCf = (cf + Vector3.new(0, 12.5, 0)) * CFrame.Angles(math.pi / 2, 0, 0) -- ring plane faces the plaza
+-	ring(m, ringCf, 9, 30, Vector3.new(1.6, 1.6, 0), { Material = Enum.Material.Neon, Color = C.Violet })
+-	ring(m, ringCf, 10.6, 30, Vector3.new(1.4, 2.4, 0), { Color = C.Hull }, true)
++	ring(m, ringCf, 9, 30, Vector3.new(1.6, 1.6, 0), { Material = Enum.Material.Metal, Color = H.SteelLight })
++	ring(m, ringCf, 10.6, 30, Vector3.new(1.4, 2.4, 0), { Color = H.Gunmetal }, true)
+ 	-- animated energy membrane (ForceField shimmer) instead of a flat neon disc
+ 	local surface = deco(m, { Name = "RiftSurface", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.3, 17, 17), CFrame = (cf + Vector3.new(0, 12.5, 0)) * CFrame.Angles(0, math.pi / 2, 0), Color = C.Magenta, Material = Enum.Material.ForceField, Transparency = 0 })
+ 	local e = sparkles(surface, C.Magenta, 14, 2, 1.4)
+@@ -455,9 +568,39 @@
+ 	e.RotSpeed = NumberRange.new(-90, 90)
+ 	light(surface, C.Magenta, 30, 2)
+ 	for _, x in { -11.5, 11.5 } do
+-		part(m, { Name = "Support", Size = Vector3.new(2, 14, 3), CFrame = cf * CFrame.new(x, 7.8, 0), Color = C.HullLight })
++		part(m, { Name = "Support", Size = Vector3.new(2, 14, 3), CFrame = cf * CFrame.new(x, 7.8, 0), Color = H.Steel })
+ 	end
+ 	signPost(m, cf * CFrame.new(0, 4.6, -13.5), "COSMIC RIFT", "The Fractured Nebula · 1–8 explorers", C.Magenta)
++
++	-- RIFT CREW board over the portal: who is in the hub + the forming crew (written live by HubService)
++	local boardCf = cf * CFrame.new(0, 29.5, 0)
++	local _, body = screenPart(m, "CrewBoard", boardCf, Vector2.new(17, 8.5), 32, C.Magenta)
++	label(body, "Title", "RIFT CREW", UDim2.fromScale(0.04, 0.03), UDim2.fromScale(0.92, 0.17), C.Magenta, Enum.Font.GothamBlack, { TextXAlignment = Enum.TextXAlignment.Center })
++	label(body, "Status", "Portal ready — step up to open a rift. Players in the hub can join you.", UDim2.fromScale(0.04, 0.22), UDim2.fromScale(0.92, 0.12), C.Text, Enum.Font.GothamMedium, { TextXAlignment = Enum.TextXAlignment.Center })
++	label(body, "HubHeader", "IN THE HUB NOW", UDim2.fromScale(0.04, 0.38), UDim2.fromScale(0.44, 0.1), H.Hazard, Enum.Font.GothamBold)
++	label(body, "HubList", "—", UDim2.fromScale(0.04, 0.5), UDim2.fromScale(0.44, 0.46), C.Text, Enum.Font.GothamMedium, { TextScaled = false, TextSize = 19, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
++	label(body, "CrewHeader", "CREW FORMING", UDim2.fromScale(0.52, 0.38), UDim2.fromScale(0.44, 0.1), C.Magenta, Enum.Font.GothamBold)
++	label(body, "CrewList", "nobody yet", UDim2.fromScale(0.52, 0.5), UDim2.fromScale(0.44, 0.46), C.Text, Enum.Font.GothamMedium, { TextScaled = false, TextSize = 19, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
++	for _, x in { -6, 6 } do
++		part(m, { Name = "BoardHanger", Size = Vector3.new(0.4, 2.4, 0.4), CFrame = boardCf * CFrame.new(x, -5.2, 0), Color = H.Steel, CanQuery = false })
++	end
++
++	-- muster point: painted ring on the plaza in front of the portal (where a crew gathers)
++	local musterPos = (cf * CFrame.new(0, 0, -21.5)).Position
++	disc(m, Vector3.new(musterPos.X, TOP + 0.27, musterPos.Z), 12, 0.14, { Name = "MusterRing", Color = H.Hazard, Material = Enum.Material.SmoothPlastic })
++	disc(m, Vector3.new(musterPos.X, TOP + 0.29, musterPos.Z), 10.6, 0.16, { Name = "MusterFill", Color = H.Gunmetal, Material = Enum.Material.SmoothPlastic })
++	local lp = Vector3.new(musterPos.X, TOP + 0.38, musterPos.Z)
++	local outward = Vector3.new(lp.X - CENTER.X, 0, lp.Z - CENTER.Z).Unit
++	local tag = deco(m, { Name = "MusterLabel", Size = Vector3.new(8.4, 0.05, 2.4), CFrame = CFrame.lookAt(lp, lp + outward), Material = Enum.Material.SmoothPlastic, Color = H.Gunmetal, Transparency = 1 })
++	local g = Instance.new("SurfaceGui")
++	g.Name = "Sign"
++	g.Face = Enum.NormalId.Top
++	g.LightInfluence = 0
++	g.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
++	g.PixelsPerStud = 30
++	g.MaxDistance = 140
++	label(g, "Title", "RIFT CREW · MEET HERE", UDim2.fromScale(0, 0.1), UDim2.fromScale(1, 0.8), H.Hazard, Enum.Font.GothamBlack, { TextXAlignment = Enum.TextXAlignment.Center })
++	g.Parent = tag
+ end
+ 
+ local function buildShop(root: Instance)
+@@ -466,36 +609,64 @@
+ 	districtFloor(m, cf, 24, C.Violet)
+ 	for k = -2, 2 do
+ 		local wcf = cf * CFrame.Angles(0, math.rad(k * 26), 0) * CFrame.new(0, 4.6, 10.5)
+-		part(m, { Name = "BackWall", Size = Vector3.new(5, 8.6, 0.6), CFrame = wcf, Material = Enum.Material.Glass, Color = Color3.fromRGB(150, 110, 255), Transparency = 0.35, CastShadow = false })
++		part(m, { Name = "BackWall", Size = Vector3.new(5, 8.6, 0.6), CFrame = wcf, Material = Enum.Material.Glass, Color = Color3.fromRGB(150, 160, 176), Transparency = 0.35, CastShadow = false })
+ 	end
+ 	for _, k in { -2, 0, 2 } do
+-		part(m, { Name = "CanopyPost", Size = Vector3.new(0.7, 9, 0.7), CFrame = cf * CFrame.Angles(0, math.rad(k * 26), 0) * CFrame.new(0, 4.8, 10.9), Color = C.HullLight, CanQuery = false })
++		part(m, { Name = "CanopyPost", Size = Vector3.new(0.7, 9, 0.7), CFrame = cf * CFrame.Angles(0, math.rad(k * 26), 0) * CFrame.new(0, 4.8, 10.9), Color = H.Steel, CanQuery = false })
+ 	end
+-	disc(m, cf.Position + Vector3.new(0, 9.5, 0), 25, 0.8, { Name = "Canopy", Color = C.Hull }, true).CanQuery = false
+-	disc(m, cf.Position + Vector3.new(0, 9.5, 0), 25.8, 0.3, { Name = "CanopyRim", Color = C.Violet, Material = Enum.Material.Neon })
++	disc(m, cf.Position + Vector3.new(0, 9.5, 0), 25, 0.8, { Name = "Canopy", Color = H.Gunmetal }, true).CanQuery = false
++	disc(m, cf.Position + Vector3.new(0, 9.5, 0), 25.8, 0.3, { Name = "CanopyRim", Color = H.SteelLight, Material = Enum.Material.Metal })
+ 	for i, x in { -6, 0, 6 } do
+ 		local pc = cf * CFrame.new(x, 0, 3)
+-		disc(m, pc.Position + Vector3.new(0, 1.5, 0), 3, 3, { Name = "Display", Color = C.HullLight }, true)
+-		disc(m, pc.Position + Vector3.new(0, 3.05, 0), 3.2, 0.12, { Name = "DisplayGlow", Color = C.Violet, Material = Enum.Material.Neon })
++		disc(m, pc.Position + Vector3.new(0, 1.5, 0), 3, 3, { Name = "Display", Color = H.Steel }, true)
++		disc(m, pc.Position + Vector3.new(0, 3.05, 0), 3.2, 0.12, { Name = "DisplayGlow", Color = C.Violet, Material = Enum.Material.Glass })
+ 		local item = model(m, "Showcase" .. i)
+ 		deco(item, { Name = "Placeholder", Shape = Enum.PartType.Ball, Size = Vector3.one * 1.8, CFrame = pc + Vector3.new(0, 4.8, 0), Material = Enum.Material.ForceField, Color = VisualStyle.slotColor(i * 2) })
+-		ring(item, (pc + Vector3.new(0, 4.8, 0)) * CFrame.Angles(0.4, 0, 0), 1.6, 12, Vector3.new(0.12, 0.12, 0), { Material = Enum.Material.Neon, Color = C.Violet })
++		ring(item, (pc + Vector3.new(0, 4.8, 0)) * CFrame.Angles(0.4, 0, 0), 1.6, 12, Vector3.new(0.12, 0.12, 0), { Material = Enum.Material.Metal, Color = H.SteelLight })
+ 		item:SetAttribute("PFSpin", 0.8)
+ 		item:SetAttribute("PFSpinAxis", Vector3.yAxis)
+ 	end
+-	light(m:FindFirstChild("Canopy") :: BasePart, C.Violet, 24, 1.4)
+-	signPost(m, cf * CFrame.new(0, 4.6, -12.5), "COSMETICS", "Store opening soon", C.Violet)
++	light(m:FindFirstChild("Canopy") :: BasePart, H.Lamp, 24, 1.3)
++	signPost(m, cf * CFrame.new(0, 4.6, -12.5), "COSMIC STORE", "Cosmetics & effects · step up to browse", C.Violet)
+ end
+ 
+ local function buildDirectory(root: Instance)
+ 	local m = model(root, "Directory")
+ 	for _, a in { 67.5, 247.5, 337.5 } do
+ 		local cf = facingCenter(46, a, TOP + 5.2)
+-		local board = part(m, { Name = "Pylon", Size = Vector3.new(4.6, 10, 0.8), CFrame = cf, Color = C.Hull, CanQuery = false })
+-		sign(board, Enum.NormalId.Front, "THE FORGE", "Docks 1-8 · follow the coloured floor lines", C.Cyan, 28)
+-		sign(board, Enum.NormalId.Back, "THE FORGE", "Docks 1-8 · follow the coloured floor lines", C.Cyan, 28)
+-		neon(m, { Name = "PylonEdge", Size = Vector3.new(4.8, 0.25, 1), CFrame = cf * CFrame.new(0, 5.1, 0), Color = C.Violet })
++		local board = part(m, { Name = "Pylon", Size = Vector3.new(4.6, 10, 0.8), CFrame = cf, Color = H.Gunmetal, CanQuery = false })
++		sign(board, Enum.NormalId.Front, "THE FORGE", "Social hub · store · rift crew · planet registry · docks 1-8", C.Cyan, 28)
++		sign(board, Enum.NormalId.Back, "THE FORGE", "Social hub · store · rift crew · planet registry · docks 1-8", C.Cyan, 28)
++		trim(m, { Name = "PylonEdge", Size = Vector3.new(4.8, 0.25, 1), CFrame = cf * CFrame.new(0, 5.1, 0), Color = H.SteelLight })
++	end
++end
++
++-- hangar frame: 8 light masts between the docks, warm floodlights over the plaza, overhead truss ring
++StationBuilder.MAST_RADIUS = 79.5
++StationBuilder.MAST_HEIGHT = 26
++local function buildHangarFrame(root: Instance)
++	local m = model(root, "HangarFrame")
++	local r, h = StationBuilder.MAST_RADIUS, StationBuilder.MAST_HEIGHT
++	for k = 0, 7 do
++		local a = 22.5 + k * 45
++		local base = polar(r, a, TOP)
++		local cf = CFrame.lookAt(base, Vector3.new(CENTER.X, TOP, CENTER.Z)) -- front faces the plaza centre
++		part(m, { Name = "Mast", Size = Vector3.new(1.6, h, 1.6), CFrame = cf * CFrame.new(0, h / 2, 0), Color = H.Steel, CanQuery = false })
++		part(m, { Name = "MastFoot", Size = Vector3.new(3, 0.6, 3), CFrame = cf * CFrame.new(0, 0.3, 0), Color = H.Gunmetal, CanQuery = false })
++		trim(m, { Name = "MastStripe", Size = Vector3.new(1.7, 1.2, 1.7), CFrame = cf * CFrame.new(0, 3.2, 0), Material = Enum.Material.SmoothPlastic, Color = H.Hazard })
++		local head = deco(m, { Name = "LampHead", Size = Vector3.new(3.2, 1.2, 2.2), CFrame = cf * CFrame.new(0, h - 1.4, -2.4) * CFrame.Angles(math.rad(28), 0, 0), Color = H.Gunmetal }) -- tilted towards the plaza
++		local lens = deco(m, { Name = "LampLens", Size = Vector3.new(2.6, 0.12, 1.6), CFrame = head.CFrame * CFrame.new(0, -0.62, 0), Material = Enum.Material.SmoothPlastic, Color = H.Lamp })
++		local spot = Instance.new("SpotLight")
++		spot.Face = Enum.NormalId.Bottom
++		spot.Angle = 80
++		spot.Range = 52
++		spot.Brightness = 1.4
++		spot.Color = H.Lamp
++		spot.Shadows = false
++		spot.Parent = lens
+ 	end
++	ring(m, CFrame.new(CENTER.X, TOP + h + 0.6, CENTER.Z), r, 40, Vector3.new(1.4, 1.2, 0), { Name = "Truss", Material = Enum.Material.Metal, Color = H.Steel })
++	ring(m, CFrame.new(CENTER.X, TOP + h - 1.6, CENTER.Z), r, 40, Vector3.new(0.5, 0.5, 0), { Name = "TrussRail", Material = Enum.Material.Metal, Color = H.Gunmetal })
+ end
+ 
+ ----------------------------------------------------------------------------------------------------
+@@ -504,9 +675,11 @@
+ 	local root = Instance.new("Model")
+ 	root.Name = "Station"
+ 	root:SetAttribute("PFName", "THE FORGE")
++	root:SetAttribute("PFRole", "hub") -- social hub (players spawn on their own planets)
+ 	buildPlaza(root)
+ 	buildReactor(root)
+ 	buildHull(root)
++	buildHangarFrame(root)
+ 	local docks = model(root, "Docks")
+ 	for slot = 1, WorldLayout.SLOT_COUNT do
+ 		buildDock(docks, slot)
+--- a/src/server/Services/RiftService.luau
++++ b/src/server/Services/RiftService.luau
+@@ -469,6 +469,23 @@
+ 	return id and runtimes[id] and runtimes[id].run
+ end
+ 
++-- Read-only view for hub displays (HubService, 2026-11-27): the forming crew and the number of rifts in progress.
++function RiftService:GetLobbyView(): { names: { string }, secondsLeft: number, max: number, activeRuns: number }
++	local names = {}
++	local left = 0
++	if forming then
++		for _, p in forming.members do
++			table.insert(names, p.DisplayName)
++		end
++		left = math.max(0, forming.endsAt - now())
++	end
++	local active = 0
++	for _ in runtimes do
++		active += 1
++	end
++	return { names = names, secondsLeft = left, max = RiftConfig.MAX_PLAYERS, activeRuns = active }
++end
++
+ ----------------------------------------------------------------------------------------------------
+ -- per-tick processing
+ local function zoneMembers(rt: RT, center: Vector3, radius: number, vertical: number): { number }
+--- a/src/server/Main.server.luau
++++ b/src/server/Main.server.luau
+@@ -23,6 +23,7 @@
+ 	"RiftService", -- Mission Systems: Cosmic Rifts expeditions (uses CharacterService, EconomyService, InventoryService)
+ 	"WorldEventService", -- Live Gameplay: Cosmic World Events (Meteor Shower, Solar Storm, Cosmic Convergence)
+ 	"SocialService", -- Live Gameplay: planet visits, presence, reactions, showcase tokens
++	"HubService", -- Developer A: THE FORGE social hub boards (planet registry, rift crew); presentation only
+ 	"MonetizationService", -- Monetization: game passes, the single ProcessReceipt handler, store actions
+ 	"QuestService", -- Live Gameplay: daily + weekly quests (progress from server events, rewards via EconomyService)
+ 	"TelemetryService", -- Release / Live Ops: AnalyticsService funnels and milestones (server-only, no PII)
+--- a/src/client/Main.client.luau
++++ b/src/client/Main.client.luau
+@@ -72,6 +72,8 @@
+ 	require(Environment:WaitForChild("AmbientAudio")).init()
+ end, AmbientMeteors = function()
+ 	require(Environment:WaitForChild("AmbientMeteors")).init()
++end, HubAmbience = function()
++	require(Environment:WaitForChild("HubAmbience")).init()
+ end, Store = function()
+ 	require(script.Parent:WaitForChild("Store"):WaitForChild("StoreEntry")).init()
+ end, Footsteps = function()
+--- a/src/client/UI/Onboarding.luau
++++ b/src/client/UI/Onboarding.luau
+@@ -428,6 +428,12 @@
+ 	if introPlaying then
+ 		return
+ 	end
++	-- planet-first spawn (2026-11-27): until the character exists we can't tell where the player is; deciding now
++	-- would flash step 1 ("reach your planet") at someone who is about to land on it. CharacterAdded re-runs update.
++	local char = player.Character
++	if not visitedOwnPlanet and not (char and char:FindFirstChild("HumanoidRootPart")) then
++		return
++	end
+ 	local done1 = visitedOwnPlanet or harvests > 0 or disc > 0
+ 	local done2 = harvests > 0 or disc > 0
+ 	local done3 = disc > 0
+--- a/tests/World.spec.luau
++++ b/tests/World.spec.luau
+@@ -11,10 +11,11 @@
+ 	local fields = GravityFields.buildDefault()
+ 	local R = WorldLayout.PLANET_RADIUS
+ 
+-	it("exactly 8 active slots, evenly spaced on a circle", function()
++	it("exactly 8 active slots, evenly spaced on a circle, all above Y = 0", function()
+ 		expect(#WorldLayout.ACTIVE_SLOTS).toBe(8)
+ 		for s = 1, 8 do
+ 			local c = WorldLayout.getSlotCenter(s)
++			expect(c.Y - R > 0).toBeTruthy() -- the whole planet sits above the world origin plane
+ 			expect((c - WorldLayout.STATION_CENTER).Magnitude).toBeNear(WorldLayout.ORBIT_RADIUS, 1e-3)
+ 			local n = WorldLayout.getSlotCenter(s % 8 + 1)
+ 			expect((c - n).Magnitude).toBeNear(2 * WorldLayout.ORBIT_RADIUS * math.sin(math.pi / 8), 1e-2)
+@@ -74,17 +75,83 @@
+ 			if x:IsA("BasePart") then
+ 				parts += 1
+ 				expect(x.CanTouch).toBe(false)
+-			elseif x:IsA("PointLight") then
++			elseif x:IsA("Light") then
++				-- budget (2026-11-27 hub rework): 7 PointLights + 8 hangar SpotLights, never shadow-casting
+ 				lights += 1
+-				expect(x.Shadows).toBe(false)
++				expect((x :: any).Shadows).toBe(false)
+ 			end
+ 		end
+ 		expect(parts <= 800).toBeTruthy()
+-		expect(lights <= 10).toBeTruthy()
++		expect(lights <= 16).toBeTruthy()
+ 		expect(st.ModelStreamingMode).toBe(Enum.ModelStreamingMode.Persistent)
+ 		st:Destroy()
+ 	end)
+ 
++	it("THE FORGE is a hangar-style social hub: no Neon, hub boards and the muster point exist", function()
++		local st = StationBuilder.build()
++		expect(st:GetAttribute("PFRole")).toBe("hub")
++		for _, x in st:GetDescendants() do
++			if x:IsA("BasePart") then
++				expect(x.Material ~= Enum.Material.Neon).toBeTruthy()
++			end
++		end
++		local districts = st:FindFirstChild("Districts") :: Model
++		local holo = districts:FindFirstChild("PlanetHologram") :: Model
++		local reg = holo:FindFirstChild("RegistryBoard") :: BasePart
++		local regBody = reg and (reg:FindFirstChild("Board") :: SurfaceGui):FindFirstChild("Body")
++		expect(regBody ~= nil).toBeTruthy()
++		for s = 1, 8 do
++			expect((regBody :: Instance):FindFirstChild("Row_" .. s) ~= nil).toBeTruthy()
++			local hp = (holo:FindFirstChild("HoloPlanets") :: Model):FindFirstChild("Holo_" .. s) :: BasePart
++			expect(hp:FindFirstChild("OwnerTag") ~= nil).toBeTruthy()
++		end
++		local portal = districts:FindFirstChild("RiftPortal") :: Model
++		local crew = portal:FindFirstChild("CrewBoard") :: BasePart
++		local crewBody = crew and (crew:FindFirstChild("Board") :: SurfaceGui):FindFirstChild("Body")
++		for _, n in { "Status", "HubHeader", "HubList", "CrewHeader", "CrewList" } do
++			expect(crewBody ~= nil and (crewBody :: Instance):FindFirstChild(n) ~= nil).toBeTruthy()
++		end
++		expect(portal:FindFirstChild("MusterRing") ~= nil).toBeTruthy()
++		expect(portal:FindFirstChild("RiftSurface") ~= nil).toBeTruthy() -- RiftService / ExpeditionPanel anchor
++		local frame = st:FindFirstChild("HangarFrame") :: Model
++		local masts = 0
++		for _, x in frame:GetChildren() do
++			if x.Name == "Mast" then
++				masts += 1
++				-- masts stand between the docks, clear of every dock bridge
++				local flat = Vector3.new(x.Position.X - WorldLayout.STATION_CENTER.X, 0, x.Position.Z - WorldLayout.STATION_CENTER.Z)
++				local ang = math.deg(math.atan2(flat.Z, flat.X)) % 45
++				expect(math.abs(ang - 22.5) < 1).toBeTruthy()
++			end
++		end
++		expect(masts).toBe(8)
++		st:Destroy()
++	end)
++
++	it("planet spawn: SpawnLocation at the exact deterministic spawn CFrame, clear of solid detail", function()
++		for s = 1, 8 do
++			local core, detail = PlanetBuilder.build({ slot = s, center = WorldLayout.getSlotCenter(s), radius = R, seed = 7919 + s * 101 })
++			local sp = core:FindFirstChild("SpawnPoint")
++			expect(sp ~= nil and sp:IsA("SpawnLocation")).toBeTruthy()
++			local spawn = sp :: SpawnLocation
++			expect(spawn.Enabled).toBe(false) -- only used through Player.RespawnLocation
++			expect(spawn.Neutral).toBe(true)
++			expect(spawn.CanCollide or spawn.CanQuery or spawn.CanTouch).toBe(false)
++			local want = WorldLayout.getPlanetSpawn(s)
++			expect((spawn.CFrame * CFrame.new(0, 3.4, 0)).Position:FuzzyEq(want.Position, 1e-3)).toBe(true)
++			expect(spawn.CFrame.UpVector:Dot(want.UpVector)).toBeNear(1, 1e-6)
++			expect(WorldLayout.getPlanetSpawn(s) == want).toBe(true) -- deterministic per slot
++			-- no collidable detail (boulders etc.) within 10 studs of the standing point
++			for _, x in detail:GetDescendants() do
++				if x:IsA("BasePart") and x.CanCollide then
++					expect((x.Position - want.Position).Magnitude > 10).toBeTruthy()
++				end
++			end
++			core:Destroy()
++			detail:Destroy()
++		end
++	end)
++
+ 	it("every planet starts barren and unclaimed, with a spawn point and LOD split", function()
+ 		for s = 1, 8 do
+ 			local core, detail = PlanetBuilder.build({ slot = s, center = WorldLayout.getSlotCenter(s), radius = R, seed = 7919 + s * 101 })
+--- a/INTERFACES.md
++++ b/INTERFACES.md
+@@ -1,6 +1,6 @@
+ # INTERFACES.md — stable contracts between Developer A and Developer B
+ 
+-`CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`. Status: **v2.0, accepted 2026-11-24.**
++`CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`. Status: **v2.1** (v2.0 accepted 2026-11-24; v2.1 additive, 2026-11-27).
+ §1–4 describe the protocol that already runs (extracted from `src/` on 2026-11-24). Items marked **[NEW]** do not
+ exist yet: they are the M0 work (B-0.1…B-0.4 in TASKS.md). Items marked **[D-n]** record decision D-n from
+ `docs/M0_RECONCILIATION.md` §5, taken with the defaults drafted in `docs/INTERFACES_v2_PROPOSAL.md`.
+@@ -163,8 +163,9 @@
+ ```
+ ### 3.3 Server services (A exposes)
+ ```lua
+-CharacterService:WarpTo(player, "station" | slot): ResultCode · :PlaceCharacter(player, target) · :GetSpawnTarget(player)   -- §6
++CharacterService:WarpTo(player, "station" | slot): ResultCode · :PlaceCharacter(player, target) · :GetSpawnTarget(player) · :GetHomeTarget(player)   -- §6
+ WorldService (builds PF_World; slot models at Workspace.PF_World.Planets.Slot_<n>)
++HubService (v2.1): THE FORGE hub boards (planet registry, rift crew). Presentation only: no remotes, no public API
+ ```
+ ### 3.4 Client (B exposes, A consumes)
+ ```lua
+@@ -217,6 +218,7 @@
+ | 1.2 | 2026-11-21 | Added S→C `Travel_Transition {phase: "out"\|"in", destination, duration?}`. `Fx_Play` payload is `{fxId: "warp_depart"\|"warp_arrive", position: Vector3}`. Planet ownership attributes on `PF_World.Planets.Slot_n`: `PFOwnerUserId` (0 = unclaimed), `PFOwnerName`, `PFClaimState`, `PFTheme` ("barren"), `PFStage`. Label TextLabels `PlanetLabel.Title`/`Owner` and dock sign `Dock_n.GateBeam.Sign` may be updated by PlanetService (B). `SpawnPoint` part per slot (`PFSpawnFor`). |
+ | 1.1 | 2026-11-20 | Added `Character_Recover`. Implemented in the prototype: `Travel_Warp`, `Character_Recover`, `Action_Result` (without RemoteGuard; see ADR-018). Added the gravity interfaces in §6. |
+ | 2.0 | 2026-11-24 | **Breaking.** §1–4 re-baselined to the shipped protocol (D-1 option a): §0 versions, 33 remotes with payloads, rates, producers and consumers, result codes in two tiers (core + frozen domain codes), RemoteGuard semantics, ProfileSnapshot v1, persisted schema v2. The v1.0 names (never implemented) are removed. `Contracts/*`, `Net`, `Seed` and `Trove` are specified as [NEW] for M0. D-1…D-9 decided with the drafted defaults. Accepted by the project owner 2026-11-24 (draft: `docs/INTERFACES_v2_PROPOSAL.md`). |
++| 2.1 | 2026-11-27 | Additive. Planet-first spawn: `CharacterService:GetHomeTarget`, (re)spawns land on the own planet (`Slot_n.SpawnPoint` is now a `SpawnLocation`, Enabled = false); hub fallback without a slot. `RiftService:GetLobbyView()` (read-only). New `HubService` (no remotes) and pure `PF_Shared/Hub/HubRules`. No remote, payload or schema change. |
+ 
+ - **v1.11 (2026-11-23)** §7 planet scale: no attribute changes. New shared pure module `PF_Shared.Planet.FormationDensity` (only copy of the DNA → element-count formula, tier scales, site counts, variants); `PlanetVisualProfile.build` adds `spec.dna = {Life, Water, Temperature, CosmicEnergy}`; formation models carry `PFElements` (client-side, informational). `WorldLayout.PLANET_RADIUS = 160` (ADR-014 revised); `PFRadius` slot attribute is authoritative for renderers.
+ - **v1.10 (2026-11-22)** DataConfig: `PRODUCTION_UNIVERSE_IDS = {}` + `PRODUCTION_UNIVERSE_ID_PENDING` (production prepared, not active); `TEST_UNIVERSE_IDS` now also gates developer commands on live servers (`DevCommandService.decideEnabled`). Tool: `ServerStorage.PF_PersistenceProbe.run({mode = "mock" | "test"})`.
+@@ -237,7 +239,12 @@
+ -- Server: PF_Server.Services.CharacterService
+ CharacterService:WarpTo(player, "station" | slot): ResultCode
+ CharacterService:PlaceCharacter(player, target): boolean  -- single CFrame move + velocity reset
+-CharacterService:GetSpawnTarget(player): ("station" | number)?
++CharacterService:GetSpawnTarget(player): ("station" | number)?   -- the world the player is in (last warp, else home); recovery target
++CharacterService:GetHomeTarget(player): "station" | number        -- v2.1: where (re)spawns land: own slot, "station" only without a slot
++-- v2.1 planet-first spawn: join, death and Character_Recover "respawn" load the character at home (own planet;
++-- Slot_n.SpawnPoint is a SpawnLocation, Enabled = false, used through Player.RespawnLocation, then placed exactly at
++-- WorldLayout.getPlanetSpawn(slot)). Character_Recover "recover" and automatic recovery use GetSpawnTarget.
++-- SpawnOverride (rifts) still wins over both.
+ -- Character attributes written by the owning client at 10 Hz (debug/telemetry, NOT authoritative):
+ --   PFState, PFField, PFGrounded, PFAltitude, PFUpDot, PFSpeed
+ -- Studio-only test hooks on the character (ignored outside Studio):
+@@ -386,6 +393,7 @@
+ | `Expedition_State` (S→C) | forming: `{phase, endsAt, members, max}`; run: `RiftRules.publicState` (phase, timeLeft, nodes, pool/cost, secondaries, team…) | |
+ | `Expedition_Event` (S→C) | `{kind, …}`: fragment, node_done, final_open, core_sealed, fall, need_fragments, secondary_done/failed, knockback, escaped, summary, detached, error, left, ended | |
+ Portal attributes (public): `PFRiftLobbyCount`, `PFRiftLobbyEndsAt` (server time), `PFRiftActiveRuns`.
++Read-only view for hub displays (v2.1): `RiftService:GetLobbyView() -> {names: {string}, secondsLeft, max, activeRuns}` (HubService's RIFT CREW board).
+ 
+ **Rewards** (server-only, `RiftRules.rewardsFor`, seeded per run+player, granted once per run+player at escape through
+ `EconomyService:Transact(…, "Expedition")` (fallback per-line `Grant`), `GrantXp`, `InventoryService:RecordExpedition` for completed runs).
+--- /dev/null
++++ b/src/shared/Hub/HubRules.luau
+@@ -0,0 +1,89 @@
++--!strict
++-- HubRules — owner: Developer A. Pure rules + texts for THE FORGE social hub (2026-11-27 hub rework).
++-- No Instance access: safe on server (HubService boards), client (HubAmbience zone) and in Edit-mode specs.
++
++local WorldLayout = require(script.Parent.Parent.Config.WorldLayout)
++
++local HubRules = {}
++
++-- The hub volume: a cylinder around THE FORGE that covers plaza, docks, gate pillars and the masts.
++HubRules.RADIUS = 130 -- horizontal studs from STATION_CENTER
++HubRules.BELOW = 70 -- studs below STATION_CENTER (hull)
++HubRules.ABOVE = 110 -- studs above STATION_CENTER (reactor spire, crew board)
++HubRules.ROSTER_LINES = 8 -- names shown per list before "+N more"
++
++function HubRules.isInHub(pos: Vector3): boolean
++	if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then -- NaN guard (inf fails the range checks)
++		return false
++	end
++	local c = WorldLayout.STATION_CENTER
++	local dy = pos.Y - c.Y
++	if dy < -HubRules.BELOW or dy > HubRules.ABOVE then
++		return false
++	end
++	local dx, dz = pos.X - c.X, pos.Z - c.Z
++	return dx * dx + dz * dz <= HubRules.RADIUS * HubRules.RADIUS
++end
++
++-- Names sorted case-insensitively (stable for equal keys), one per line, capped with "+N more".
++function HubRules.roster(names: { string }, maxLines: number?): string
++	local cap = maxLines or HubRules.ROSTER_LINES
++	local list = table.clone(names)
++	table.sort(list, function(a, b)
++		local la, lb = string.lower(a), string.lower(b)
++		if la == lb then
++			return a < b
++		end
++		return la < lb
++	end)
++	if #list == 0 then
++		return "—"
++	end
++	local out = {}
++	local shown = if #list > cap then cap - 1 else #list
++	for i = 1, shown do
++		table.insert(out, list[i])
++	end
++	if #list > shown then
++		table.insert(out, string.format("+%d more", #list - shown))
++	end
++	return table.concat(out, "\n")
++end
++
++function HubRules.hubHeader(count: number): string
++	return string.format("IN THE HUB NOW (%d)", count)
++end
++
++-- Crew board status line. count/max = forming crew, secondsLeft = until launch, activeRuns = rifts in progress.
++function HubRules.crewStatus(count: number, max: number, secondsLeft: number, activeRuns: number): string
++	if count > 0 then
++		local s = math.max(0, math.ceil(secondsLeft))
++		if count >= max then
++			return string.format("Crew full %d/%d · launching in %ds", count, max, s)
++		end
++		return string.format("Crew forming %d/%d · launching in %ds · step up to the portal to join", count, max, s)
++	end
++	if activeRuns > 0 then
++		return string.format("%d rift%s in progress · step up to the portal to open a new one", activeRuns, if activeRuns == 1 then "" else "s")
++	end
++	return "Portal ready — step up to open a rift. Players in the hub can join you."
++end
++
++function HubRules.crewHeader(count: number, max: number): string
++	return if count > 0 then string.format("CREW FORMING (%d/%d)", count, max) else "CREW FORMING"
++end
++
++function HubRules.crewList(names: { string }): string
++	return if #names == 0 then "nobody yet" else HubRules.roster(names)
++end
++
++-- Planet registry texts. ownerName nil / "" = free slot.
++function HubRules.registryOwner(ownerName: string?): string
++	return if ownerName and ownerName ~= "" then ownerName else "open"
++end
++
++function HubRules.holoTag(slot: number, ownerName: string?): string
++	return string.format("%02d · %s", slot, HubRules.registryOwner(ownerName))
++end
++
++return HubRules
+--- /dev/null
++++ b/src/server/Services/HubService.luau
+@@ -0,0 +1,164 @@
++--!strict
++-- HubService — owner: Developer A (hub presentation). THE FORGE as the shared social hub (2026-11-27 rework):
++--   * PLANET REGISTRY board + hologram owner tags: who owns each of the 8 planets (PlanetSlotService, live)
++--   * RIFT CREW board over the portal: who is in the hub right now + the forming rift crew (RiftService)
++-- Presentation only: no remotes, no profile/economy writes, no character moves. Texts come from HubRules (pure,
++-- unit-tested). Boards are built by StationBuilder; if one is missing the service logs once and keeps running.
++
++local Players = game:GetService("Players")
++local ReplicatedStorage = game:GetService("ReplicatedStorage")
++local Workspace = game:GetService("Workspace")
++
++local WorldLayout = require(ReplicatedStorage.PF_Shared.Config.WorldLayout)
++local HubRules = require(ReplicatedStorage.PF_Shared.Hub.HubRules)
++local PlanetSlotService = require(script.Parent.PlanetSlotService)
++local RiftService = require(script.Parent.RiftService)
++
++local HubService = {}
++
++local CREW_INTERVAL = 1 -- s between crew board refreshes
++local REGISTRY_INTERVAL = 10 -- s safety refresh (slot signals drive the normal updates)
++
++type Registry = { rows: { [number]: TextLabel }, tags: { [number]: TextLabel } }
++type Crew = { status: TextLabel, hubHeader: TextLabel, hubList: TextLabel, crewHeader: TextLabel, crewList: TextLabel }
++
++local registry: Registry? = nil
++local crew: Crew? = nil
++
++local function setText(l: TextLabel?, text: string)
++	if l and l.Text ~= text then
++		l.Text = text
++	end
++end
++
++-- FindFirstChild chain: child(a, "B", "C") == a.B.C or nil
++local function child(inst: Instance?, ...: string): Instance?
++	local cur = inst
++	for _, name in { ... } do
++		if not cur then
++			return nil
++		end
++		cur = cur:FindFirstChild(name)
++	end
++	return cur
++end
++
++local function findBoards(station: Instance)
++	local districts = station:FindFirstChild("Districts")
++	local holo = districts and districts:FindFirstChild("PlanetHologram")
++	local regBody = child(holo, "RegistryBoard", "Board", "Body")
++	if holo and regBody then
++		local reg: Registry = { rows = {}, tags = {} }
++		local orbit = holo:FindFirstChild("HoloPlanets")
++		for slot = 1, WorldLayout.SLOT_COUNT do
++			local row = regBody:FindFirstChild("Row_" .. slot)
++			local owner = row and row:FindFirstChild("Owner")
++			if owner and owner:IsA("TextLabel") then
++				reg.rows[slot] = owner
++			end
++			local p = orbit and orbit:FindFirstChild("Holo_" .. slot)
++			local tag = p and p:FindFirstChild("OwnerTag")
++			local t = tag and tag:FindFirstChild("Text")
++			if t and t:IsA("TextLabel") then
++				reg.tags[slot] = t
++			end
++		end
++		registry = reg
++	else
++		warn("[PF][Hub] PLANET REGISTRY board not found; registry display disabled")
++	end
++	local portal = districts and districts:FindFirstChild("RiftPortal")
++	local crewBody = child(portal, "CrewBoard", "Board", "Body")
++	if crewBody then
++		crew = {
++			status = crewBody:FindFirstChild("Status") :: TextLabel,
++			hubHeader = crewBody:FindFirstChild("HubHeader") :: TextLabel,
++			hubList = crewBody:FindFirstChild("HubList") :: TextLabel,
++			crewHeader = crewBody:FindFirstChild("CrewHeader") :: TextLabel,
++			crewList = crewBody:FindFirstChild("CrewList") :: TextLabel,
++		}
++	else
++		warn("[PF][Hub] RIFT CREW board not found; crew display disabled")
++	end
++end
++
++local function refreshRegistry()
++	local reg = registry
++	if not reg then
++		return
++	end
++	for slot = 1, WorldLayout.SLOT_COUNT do
++		local owner = PlanetSlotService:GetOwner(slot)
++		local name = if owner and owner.Parent == Players then owner.DisplayName else nil
++		setText(reg.rows[slot], HubRules.registryOwner(name))
++		setText(reg.tags[slot], HubRules.holoTag(slot, name))
++	end
++end
++
++local function hubNames(): { string }
++	local out = {}
++	for _, p in Players:GetPlayers() do
++		local char = p.Character
++		local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
++		if root and HubRules.isInHub(root.Position) then
++			table.insert(out, p.DisplayName)
++		end
++	end
++	return out
++end
++
++local function refreshCrew()
++	local c = crew
++	if not c then
++		return
++	end
++	local inHub = hubNames()
++	setText(c.hubHeader, HubRules.hubHeader(#inHub))
++	setText(c.hubList, HubRules.roster(inHub))
++	local okL, view = pcall(function()
++		return RiftService:GetLobbyView()
++	end)
++	local lobby = if okL and type(view) == "table" then view else { names = {}, secondsLeft = 0, max = 8, activeRuns = 0 }
++	setText(c.status, HubRules.crewStatus(#lobby.names, lobby.max, lobby.secondsLeft, lobby.activeRuns))
++	setText(c.crewHeader, HubRules.crewHeader(#lobby.names, lobby.max))
++	setText(c.crewList, HubRules.crewList(lobby.names))
++end
++
++function HubService:Init() end
++
++function HubService:Start()
++	PlanetSlotService.SlotAssigned:Connect(function()
++		task.defer(refreshRegistry)
++	end)
++	PlanetSlotService.SlotReleased:Connect(function()
++		task.defer(refreshRegistry)
++	end)
++	task.spawn(function()
++		local world = Workspace:WaitForChild("PF_World", 30)
++		local station = world and world:WaitForChild("Station", 30)
++		if not station then
++			warn("[PF][Hub] THE FORGE not found; hub boards disabled")
++			return
++		end
++		findBoards(station)
++		refreshRegistry()
++		refreshCrew()
++		local sinceRegistry = 0
++		local warned = false
++		while true do
++			task.wait(CREW_INTERVAL)
++			local ok, err = pcall(refreshCrew)
++			if not ok and not warned then
++				warned = true -- once per server: a broken board must not flood the console
++				warn("[PF][Hub] crew board refresh failed:", err)
++			end
++			sinceRegistry += CREW_INTERVAL
++			if sinceRegistry >= REGISTRY_INTERVAL then
++				sinceRegistry = 0
++				pcall(refreshRegistry)
++			end
++		end
++	end)
++end
++
++return HubService
+--- /dev/null
++++ b/src/client/Environment/HubAmbience.luau
+@@ -0,0 +1,109 @@
++--!strict
++-- HubAmbience — owner: Developer A. Hangar grade for THE FORGE social hub (2026-11-27 hub rework).
++-- While the camera is inside the hub (HubRules.isInHub) a dedicated ColorCorrectionEffect, Lighting.PF_HubGrade,
++-- fades in: neutral-warm tint, less saturation, slightly dimmer, a touch more contrast, so the hub reads as a
++-- lit hangar instead of violet night. Planets keep the night look. It never writes Lighting properties (world
++-- events and rifts own those through EventFx / RiftHud), so it composes with them. Reduced motion: instant switch.
++
++local Lighting = game:GetService("Lighting")
++local ReplicatedStorage = game:GetService("ReplicatedStorage")
++local RunService = game:GetService("RunService")
++local TweenService = game:GetService("TweenService")
++local Workspace = game:GetService("Workspace")
++
++local HubRules = require(ReplicatedStorage.PF_Shared.Hub.HubRules)
++
++local HubAmbience = {}
++
++HubAmbience.GRADE = {
++	Brightness = -0.04,
++	Contrast = 0.06,
++	Saturation = -0.22,
++	TintColor = Color3.fromRGB(255, 244, 232),
++}
++local NEUTRAL = { Brightness = 0, Contrast = 0, Saturation = 0, TintColor = Color3.new(1, 1, 1) }
++local FADE = 0.8
++local POLL = 0.25
++
++local started = false
++local inside = false
++local tween: Tween? = nil
++
++local function reducedMotion(): boolean
++	local ok, v = pcall(function()
++		local Prefs = require(script.Parent.Parent:WaitForChild("UI"):WaitForChild("Kit"):WaitForChild("Prefs") :: ModuleScript) :: any
++		return Prefs.reducedMotion()
++	end)
++	return ok and v == true
++end
++
++local function grade(): ColorCorrectionEffect
++	local cc = Lighting:FindFirstChild("PF_HubGrade")
++	if cc and cc:IsA("ColorCorrectionEffect") then
++		return cc
++	end
++	local n = Instance.new("ColorCorrectionEffect")
++	n.Name = "PF_HubGrade"
++	n.Enabled = false
++	for k, v in NEUTRAL do
++		(n :: any)[k] = v
++	end
++	n.Parent = Lighting
++	return n
++end
++
++local function apply(on: boolean)
++	local cc = grade()
++	if tween then
++		tween:Cancel()
++		tween = nil
++	end
++	local target = if on then HubAmbience.GRADE else NEUTRAL
++	cc.Enabled = true
++	if reducedMotion() then
++		for k, v in target do
++			(cc :: any)[k] = v
++		end
++		cc.Enabled = on
++		return
++	end
++	local tw = TweenService:Create(cc, TweenInfo.new(FADE, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), target)
++	tween = tw
++	tw.Completed:Connect(function(state)
++		if state == Enum.PlaybackState.Completed and not on and tween == tw then
++			cc.Enabled = false -- fully neutral: switch off
++		end
++	end)
++	tw:Play()
++end
++
++function HubAmbience.isInside(): boolean
++	return inside
++end
++
++function HubAmbience.init()
++	if started then
++		return
++	end
++	started = true
++	grade()
++	local acc = POLL
++	RunService.Heartbeat:Connect(function(dt)
++		acc += dt
++		if acc < POLL then
++			return
++		end
++		acc = 0
++		local cam = Workspace.CurrentCamera
++		if not cam then
++			return
++		end
++		local now = HubRules.isInHub(cam.CFrame.Position)
++		if now ~= inside then
++			inside = now
++			apply(now)
++		end
++	end)
++end
++
++return HubAmbience
+--- /dev/null
++++ b/tests/Hub.spec.luau
+@@ -0,0 +1,60 @@
++--!strict
++-- Specs for HubRules (THE FORGE social hub texts + hub volume, 2026-11-27).
++return function(ctx: any)
++	local it, expect = ctx.it, ctx.expect
++	local RS = game:GetService("ReplicatedStorage")
++	local HubRules = ctx.require(RS.PF_Shared.Hub.HubRules)
++	local WorldLayout = ctx.require(RS.PF_Shared.Config.WorldLayout)
++	local C = WorldLayout.STATION_CENTER
++
++	it("hub volume: plaza, docks, pads and spawns are inside; planets and deep space are outside", function()
++		expect(HubRules.isInHub(WorldLayout.getStationSpawn().Position)).toBe(true)
++		for s = 1, WorldLayout.SLOT_COUNT do
++			expect(HubRules.isInHub(WorldLayout.getStationPadPosition(s) + Vector3.new(0, 3, 0))).toBe(true)
++			expect(HubRules.isInHub(WorldLayout.getStationArrival(s).Position)).toBe(true)
++			expect(HubRules.isInHub(WorldLayout.getPlanetSpawn(s).Position)).toBe(false)
++			expect(HubRules.isInHub(WorldLayout.getSlotCenter(s))).toBe(false)
++		end
++		expect(HubRules.isInHub(C + Vector3.new(0, HubRules.ABOVE + 1, 0))).toBe(false)
++		expect(HubRules.isInHub(C - Vector3.new(0, HubRules.BELOW + 1, 0))).toBe(false)
++		expect(HubRules.isInHub(C + Vector3.new(HubRules.RADIUS + 1, 0, 0))).toBe(false)
++		expect(HubRules.isInHub(Vector3.new(0 / 0, C.Y, 0))).toBe(false)
++	end)
++
++	it("roster: case-insensitive order, one name per line, capped with +N more, dash when empty", function()
++		expect(HubRules.roster({})).toBe("—")
++		expect(HubRules.roster({ "bob", "Alice", "carl" })).toBe("Alice\nbob\ncarl")
++		local many = {}
++		for i = 1, 11 do
++			table.insert(many, string.format("P%02d", i))
++		end
++		local out = HubRules.roster(many, 8)
++		local lines = string.split(out, "\n")
++		expect(#lines).toBe(8)
++		expect(lines[1]).toBe("P01")
++		expect(lines[7]).toBe("P07")
++		expect(lines[8]).toBe("+4 more")
++		expect(HubRules.roster({ "A", "B" }, 2)).toBe("A\nB") -- exactly at the cap: no "+N more"
++	end)
++
++	it("crew status covers forming, full, rifts in progress and idle; seconds round up", function()
++		expect(HubRules.crewStatus(2, 8, 13.2, 0)).toBe("Crew forming 2/8 · launching in 14s · step up to the portal to join")
++		expect(HubRules.crewStatus(8, 8, 0.4, 1)).toBe("Crew full 8/8 · launching in 1s")
++		expect(HubRules.crewStatus(1, 8, -3, 0)).toBe("Crew forming 1/8 · launching in 0s · step up to the portal to join")
++		expect(HubRules.crewStatus(0, 8, 0, 1)).toBe("1 rift in progress · step up to the portal to open a new one")
++		expect(HubRules.crewStatus(0, 8, 0, 3)).toBe("3 rifts in progress · step up to the portal to open a new one")
++		expect(string.find(HubRules.crewStatus(0, 8, 0, 0), "Portal ready", 1, true) ~= nil).toBe(true)
++		expect(HubRules.crewHeader(0, 8)).toBe("CREW FORMING")
++		expect(HubRules.crewHeader(3, 8)).toBe("CREW FORMING (3/8)")
++		expect(HubRules.crewList({})).toBe("nobody yet")
++		expect(HubRules.hubHeader(5)).toBe("IN THE HUB NOW (5)")
++	end)
++
++	it("planet registry texts: owner name or 'open', two-digit slot on the hologram tag", function()
++		expect(HubRules.registryOwner("Nova")).toBe("Nova")
++		expect(HubRules.registryOwner(nil)).toBe("open")
++		expect(HubRules.registryOwner("")).toBe("open")
++		expect(HubRules.holoTag(3, "Nova")).toBe("03 · Nova")
++		expect(HubRules.holoTag(8, nil)).toBe("08 · open")
++	end)
++end

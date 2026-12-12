@@ -1,92 +1,133 @@
 --!strict
--- SkyActivator — owner: Developer A. Optional switch to the baked PLANET FORGE skybox.
--- The DEFAULT sky is local and needs no uploads: Lighting.PF_Sky's native night sky (StarCount 5000) plus the
--- client backdrop. Lighting.PF_Sky may store six uploaded face images as attributes PFPending_Ft/Bk/Lf/Rt/Up/Dn;
--- the client applies them (locally) only if ALL six load, so a pending-moderation or broken image never produces a
--- black or grey sky.
--- 2026-11-22 (QA): ONE attempt per session, no retry loop (the images failed for days and the old 40 x 90 s loop
--- kept retrying). To use new images: upload them, put the ids in the attributes; nothing else to change.
+-- SkyActivator — owner: Developer A. Applies the sky preset from ReplicatedStorage.PF_Shared.Config.SpaceSkyConfig.
+-- Space Rebuild 2.0 (2026-11-30): one explicit configuration, chosen by ASSET AVAILABILITY, never by ClockTime.
+--   * The place file stores the FALLBACK preset (native night sky, StarCount 5000) - that is what every client sees
+--     while it loads, and keeps if the custom faces are not configured or any face fails to load.
+--   * When all six faces load, this client switches to PRIMARY (custom skybox + day-calibrated lighting that reads as
+--     night; the engine darkens custom skyboxes at night, so the sun must be up - see SpaceSkyConfig header).
+--   * Nothing else depends on the mode: SpaceBackdrop builds the same geometry in both (the gas giant is painted in the
+--     skybox; there is no ClockTime-gated geometry any more).
+--   * World-event effects record "original" Lighting values to restore later; after switching, their records are
+--     rebased to the PRIMARY values so an event that was already running restores the right look.
+-- Bounded retries: if a face fails (e.g. a brand-new upload not yet served - seen 2026-11-30 as HttpError NetFail for a few
+-- minutes after uploading), it tries again after RETRY_DELAYS seconds, then stops for good. No open-ended loop
+-- (2026-11-22 QA: the old 40 x 90 s loop kept retrying for days). The FALLBACK look stays until a retry succeeds.
 
 local ContentProvider = game:GetService("ContentProvider")
 local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local SpaceSkyConfig = require(ReplicatedStorage.PF_Shared.Config.SpaceSkyConfig)
 
 local SkyActivator = {}
 
-local FACES = { "Ft", "Bk", "Lf", "Rt", "Up", "Dn" }
+local mode = "loading" -- "loading" | "primary" | "fallback"
+local RETRY_DELAYS = { 30, 120 }
+local reason = ""
 
-local active = false
-
--- Planet Physics 3.0 (P4): the engine darkens a custom skybox with the time of day. At the game's night lighting
--- (Lighting.ClockTime 20.5, moon key light) the baked faces rendered pure black, and because baked mode also turns
--- the native stars off (StarCount 0) and makes SpaceBackdrop skip its nebula / gas-giant geometry, players saw an
--- empty black sky. The baked faces are therefore used only while the sun is up; at night the Space Overhaul's
--- native star field + backdrop geometry (the documented default) is the sky.
-local DAY_FROM, DAY_TO = 6.5, 17.5
-function SkyActivator.bakedUsable(): boolean
-	local t = Lighting.ClockTime
-	return t >= DAY_FROM and t <= DAY_TO
-end
-
-local function pendingIds(sky: Sky): { [string]: string }?
-	local ids = {}
-	for _, f in FACES do
-		local v = sky:GetAttribute("PFPending_" .. f)
-		if typeof(v) ~= "string" or v == "" then
-			return nil
-		end
-		ids[f] = v
-	end
-	return ids
-end
-
--- 2026-11-22 (QA): preload through a probe Sky INSTANCE. PreloadAsync on bare content-id strings reported Failure
--- for every asset (even known-good meshes/sounds), so the approved sky images were never applied. A Sky instance
--- tells the engine what the ids are (sky textures) and returns one status per face.
-local function allLoad(ids: { [string]: string }): boolean
+-- Preload through a probe Sky INSTANCE (2026-11-22 QA: PreloadAsync on bare id strings reported Failure for every
+-- asset; a Sky instance tells the engine the ids are sky textures and returns one status per face).
+local function allLoad(ids: { [string]: string }): (boolean, string)
 	local probe = Instance.new("Sky")
-	for _, f in FACES do
+	for _, f in SpaceSkyConfig.FACE_KEYS do
 		(probe :: any)["Skybox" .. f] = ids[f]
 	end
 	local good, seen = 0, 0
-	local success = pcall(function()
-		ContentProvider:PreloadAsync({ probe }, function(_, s)
+	local failed: { string } = {}
+	local ok, err = pcall(function()
+		ContentProvider:PreloadAsync({ probe }, function(id, s)
 			seen += 1
 			if s == Enum.AssetFetchStatus.Success then
 				good += 1
+			else
+				table.insert(failed, tostring(id) .. "=" .. tostring(s))
 			end
 		end)
 	end)
 	probe:Destroy()
-	return success and seen >= #FACES and good == seen
+	if not ok then
+		return false, "preload error " .. tostring(err)
+	end
+	if seen < #SpaceSkyConfig.FACE_KEYS or good ~= seen then
+		return false, string.format("%d/%d faces loaded %s", good, #SpaceSkyConfig.FACE_KEYS, table.concat(failed, " "))
+	end
+	return true, ""
 end
 
+local function rebaseEvents(lighting: { [string]: any })
+	local ok, EventFx = pcall(function()
+		return require(script.Parent.Parent:WaitForChild("Events", 5):WaitForChild("EventFx", 5))
+	end)
+	if ok and EventFx and type(EventFx.rebaseLighting) == "function" then
+		pcall(EventFx.rebaseLighting, lighting)
+	end
+end
+
+local function applyPreset(sky: Sky, preset: any, ids: { [string]: string }?)
+	if ids then
+		for _, f in SpaceSkyConfig.FACE_KEYS do
+			(sky :: any)["Skybox" .. f] = ids[f]
+		end
+	end
+	for k, v in preset.sky do
+		(sky :: any)[k] = v
+	end
+	for k, v in preset.lighting do
+		(Lighting :: any)[k] = v
+	end
+end
+
+function SkyActivator.mode(): string
+	return mode
+end
+
+function SkyActivator.reason(): string
+	return reason
+end
+
+-- kept for callers written against the old API: true only while the custom skybox is shown
 function SkyActivator.isActive(): boolean
-	return active
+	return mode == "primary"
 end
 
 function SkyActivator.init()
 	task.spawn(function()
 		local sky = Lighting:WaitForChild("PF_Sky", 20) :: Sky?
 		if not sky then
+			mode, reason = "fallback", "Lighting.PF_Sky missing"
 			return
 		end
-		local ids = pendingIds(sky)
+		local ids = SpaceSkyConfig.resolveFaces(sky, RunService:IsStudio())
 		if not ids then
-			return -- nothing configured: the native night sky is the sky
-		end
-		if not SkyActivator.bakedUsable() then
-			print(string.format("[PF] baked skybox skipped: ClockTime %.1f is night (the engine draws custom skyboxes black); native stars + backdrop", Lighting.ClockTime))
+			mode, reason = "fallback", "no skybox faces configured (SpaceSkyConfig.FACES empty)"
+			Lighting:SetAttribute("PFSkyMode", mode)
+			print("[PF] sky: native night sky (" .. reason .. ")")
 			return
 		end
-		if allLoad(ids) and sky.Parent then
-			for _, f in FACES do
-				(sky :: any)["Skybox" .. f] = ids[f]
+		local ok, why = allLoad(ids)
+		local attempt = 0
+		while not ok and attempt < #RETRY_DELAYS do
+			attempt += 1
+			mode, reason = "fallback", why
+			Lighting:SetAttribute("PFSkyMode", mode)
+			task.wait(RETRY_DELAYS[attempt])
+			if not sky.Parent then
+				return
 			end
-			sky.StarCount = 0 -- stars are baked into the images
-			active = true
-			print("[PF] baked skybox active")
+			ok, why = allLoad(ids)
 		end
-		-- failure is silent: the native night sky is the intended fallback and nothing retries
+		if not ok or not sky.Parent then
+			mode, reason = "fallback", why
+			Lighting:SetAttribute("PFSkyMode", mode)
+			warn("[PF] sky: custom skybox unavailable after " .. (attempt + 1) .. " attempts, keeping the native night sky: " .. why)
+			return
+		end
+		applyPreset(sky, SpaceSkyConfig.PRIMARY, ids)
+		rebaseEvents(SpaceSkyConfig.PRIMARY.lighting)
+		mode, reason = "primary", ""
+		Lighting:SetAttribute("PFSkyMode", mode) -- local (client) attribute, for tests/debug
+		print("[PF] sky: PLANET FORGE skybox active")
 	end)
 end
 

@@ -18,6 +18,12 @@ local C = require(Kit.Components)
 local Motion = require(Kit.Motion)
 local UIRoot = require(script.Parent.UIRoot)
 local UIData = require(script.Parent.UIData)
+local Presenter = require(script.Parent.Presenter)
+-- Galactic UI 3.1: event feedback goes through the presentation coordinator (warnings at once; the rest waits for a
+-- reward moment / harvest session; reward toasts are kept through the respawn cleanup)
+local function present(text: string, kind: string?, icon: string?)
+	Presenter.toast(text, kind, icon, { keep = kind == "reward" or kind == "success" })
+end
 local Shared = ReplicatedStorage.PF_Shared
 local EventConfig = require(Shared.Events.EventConfig)
 local WorldLayout = require(Shared.Config.WorldLayout)
@@ -34,6 +40,13 @@ local introQueue: { string } = {}
 local summaryToken = 0
 local introToken = 0
 local lastHint = 0
+-- Galactic UI 3.1 (QA R1): the intro and results cards sit on the Toast layer, so they used to cover the middle of
+-- an open panel (and could sit over a cinematic or the harvester). They now wait while the screen is busy and are
+-- shown once it is free. Nothing is dropped: the results card carries server-confirmed rewards.
+local pendingSummary: any = nil
+local function screenBusy(): boolean
+	return UIRoot.current() ~= nil or UIRoot.modalOpen() or Presenter.busy() or UIData.isHarvesting()
+end
 
 local function fmtTime(sec: number): string
 	sec = math.max(0, math.floor(sec + 0.5))
@@ -108,6 +121,11 @@ local function showSummary(s: any)
 	if type(s) ~= "table" then
 		return
 	end
+	if screenBusy() then
+		pendingSummary = s -- shown by refresh() once the panel / cinematic / harvest is over
+		return
+	end
+	ui.summaryData = s
 	summaryToken += 1
 	local token = summaryToken
 	local def = EventConfig.get(s.eventId)
@@ -172,39 +190,70 @@ local function onNotify(msg: any)
 	local def = msg.eventId and EventConfig.get(msg.eventId)
 	if k == "incoming" then
 		if introShown[msg.eventId] and def then
-			UIRoot.toast(string.format("%s incoming — %s", def.name, def.effect), "info", def.icon)
+			present(string.format("%s incoming — %s", def.name, def.effect), "info", def.icon)
 		end
 	elseif k == "ended" and def then
 		if msg.eventId ~= "CosmicConvergence" then
-			UIRoot.toast(def.name .. " has ended.", "info", def.icon)
+			present(def.name .. " has ended.", "info", def.icon)
 		end
 	elseif k == "surge" then
-		UIRoot.toast(string.format("SOLAR SURGE · %s returned %s (%d left)", msg.name or "reaction", rewardLine(msg.gains), msg.left or 0), "reward", "energy")
+		present(string.format("SOLAR SURGE · %s returned %s (%d left)", msg.name or "reaction", rewardLine(msg.gains), msg.left or 0), "reward", "energy")
 		UIRoot.sfx("Power_Up", 0.35, 1.2)
 	elseif k == "surgeCap" then
-		UIRoot.toast("Solar Surge limit reached for this storm.", "warn", "energy")
+		present("Solar Surge limit reached for this storm.", "warn", "energy")
 	elseif k == "task" then
 		if msg.task == "calibrate" then
-			UIRoot.toast(string.format("Conduit stabilized · +%d stability (you: %d)", msg.points or 0, msg.total or 0), "success", "team")
+			present(string.format("Conduit stabilized · +%d stability (you: %d)", msg.points or 0, msg.total or 0), "success", "team")
 		elseif msg.task == "assist" then
-			UIRoot.toast(string.format("Assist · +%d stability", msg.points or 0), "success", "team")
+			present(string.format("Assist · +%d stability", msg.points or 0), "success", "team")
 		elseif msg.task == "deliver" then
-			UIRoot.toast(string.format("Flux cell injected · +%d stability (you: %d)", msg.points or 0, msg.total or 0), "success", "energy")
+			present(string.format("Flux cell injected · +%d stability (you: %d)", msg.points or 0, msg.total or 0), "success", "energy")
 		elseif msg.task == "pickup" then
-			UIRoot.toast("Flux cell collected — carry it to the reactor intake.", "info", "energy")
+			present("Flux cell collected — carry it to the reactor intake.", "info", "energy")
 		end
 		UIRoot.sfx("Whoosh", 0.3, 1.3)
 	elseif k == "sync" then
-		UIRoot.toast(string.format("Synchronized with %s! +%d each", msg.with or "an explorer", msg.points or 0), "reward", "team")
+		present(string.format("Synchronized with %s! +%d each", msg.with or "an explorer", msg.points or 0), "reward", "team")
 	elseif k == "stage" then
-		UIRoot.toast(string.format("Reactor stage %d / 3 reached", msg.stage or 0), "success", "team")
+		present(string.format("Reactor stage %d / 3 reached", msg.stage or 0), "success", "team")
 	elseif k == "hint" then
 		if os.clock() - lastHint > 2 then
 			lastHint = os.clock()
-			UIRoot.toast(tostring(msg.text), "info")
+			present(tostring(msg.text), "info")
 		end
 	elseif k == "summary" then
 		showSummary(msg.summary)
+	end
+end
+
+-- Friend Planet Visits: "VISITING <host>'s planet · read-only" bar with a Return button while a visit is active.
+local function buildVisitBar()
+	local bar = C.glass({ name = "VisitBar", variant = "panel", brackets = true, anchor = Vector2.new(0.5, 0), pos = UDim2.new(0.5, 0, 0, 86), dims = UDim2.fromOffset(440, 46), parent = UIRoot.layer("Hud") })
+	bar.Visible = false
+	local row = C.make("Frame", { Name = "Row", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = bar }, { C.pad(Sp.s, Sp.m, Sp.s, Sp.l), C.list(Enum.FillDirection.Horizontal, Sp.m, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center) })
+	ui.visitText = C.text({ text = "", size = S.Small, font = F.Bold, parent = row, order = 1, dims = UDim2.new(1, -150, 1, 0) })
+	ui.visitText.RichText = true
+	ui.visitText.TextTruncate = Enum.TextTruncate.AtEnd
+	ui.visitReturn = C.button({ text = "Return", icon = "travel", style = "solid", dims = UDim2.fromOffset(130, 32), parent = row, order = 2, onClick = function()
+		task.spawn(function()
+			local PlanetInfo = require(script.Parent.Parent:WaitForChild("Social"):WaitForChild("PlanetInfo")) :: any
+			local ok, code = PlanetInfo.returnHome()
+			if not ok then
+				present("Return: " .. PlanetInfo.reasonText(code), "info", "travel")
+			end
+		end)
+	end })
+	ui.visitBar = bar
+end
+
+local function setVisit(active: boolean, host: string?, returnTo: any)
+	if not ui.visitBar then
+		return
+	end
+	ui.visitBar.Visible = active
+	if active then
+		ui.visitText.Text = string.format("VISITING  <font color=\"#FFFFFF\">%s's planet</font>  ·  read-only", tostring(host or "an explorer"))
+		ui.visitReturn:setText(if returnTo == "station" then "Station" else "Return home")
 	end
 end
 
@@ -213,25 +262,32 @@ local function onSocial(msg: any)
 		return
 	end
 	if msg.kind == "visitor" then
-		UIRoot.toast(string.format("%s is visiting your planet.", tostring(msg.name)), "info", "planet")
+		local who = if msg.friend then "Your friend " .. tostring(msg.name) else tostring(msg.name)
+		local extra = if type(msg.count) == "number" and msg.count > 1 then string.format(" (%d visitors now)", msg.count) else ""
+		present(string.format("%s is visiting your planet.%s", who, extra), "info", "planet")
+	elseif msg.kind == "visit" then
+		setVisit(msg.active == true, msg.host, msg.returnTo)
+		if not msg.active and msg.reason == "host_left" then
+			present("The planet's owner left — taking you back.", "info", "travel")
+		end
 	elseif msg.kind == "reaction" then
 		local r = EventConfig.SOCIAL.reactions[msg.reaction]
-		UIRoot.toast(string.format("%s reacted “%s” to your planet (%d total)", tostring(msg.name), r and r.label or tostring(msg.reaction), msg.total or 0), "reward", "star")
+		present(string.format("%s reacted “%s” to your planet (%d total)", tostring(msg.name), r and r.label or tostring(msg.reaction), msg.total or 0), "reward", "star")
 	elseif msg.kind == "visiting" then
-		UIRoot.toast(string.format("Visiting PLANET %02d — %s's world. Press P to inspect or react.", msg.slot or 0, tostring(msg.owner)), "info", "planet")
+		present(string.format("Visiting PLANET %02d — %s's world. %s", msg.slot or 0, tostring(msg.owner), if UIRoot.isTouch() or UIRoot.isGamepad() then "Open Planets to inspect or react." else "Press P to inspect or react."), "info", "planet")
 	end
 end
 
 local function onCaptured(ok: boolean, code: string, data: any, m: any)
 	if ok and data then
-		UIRoot.toast(string.format("%sMeteor captured · %s", if data.rare then "RARE · " else "", rewardLine(data.gains)), if data.rare then "reward" else "success", "matter")
+		present(string.format("%sMeteor captured · %s", if data.rare then "RARE · " else "", rewardLine(data.gains)), if data.rare then "reward" else "success", "matter")
 		UIRoot.sfx("Whoosh", 0.4, if data.rare then 0.8 else 1.4)
 	elseif code == "CAP_REACHED" then
-		UIRoot.toast("You captured the maximum for this shower — more next time!", "warn", "matter")
+		present("You captured the maximum for this shower — more next time!", "warn", "matter")
 	elseif code == "OUT_OF_RANGE" then
-		UIRoot.toast("Too far — get closer to the meteor.", "info", "matter")
+		present("Too far — get closer to the meteor.", "info", "matter")
 	elseif code == "TAKEN" then
-		UIRoot.toast("Another explorer captured that meteor first.", "info", "matter")
+		present("Another explorer captured that meteor first.", "info", "matter")
 	end
 end
 
@@ -391,8 +447,20 @@ local function refresh()
 	local mine = EventClient.mine()
 	local show = cv ~= nil and cv.phase == "active" and (nearStation() or (mine.points or 0) > 0)
 	ui.conv.Visible = show
-	-- phones (short canvas) carry the hex dock along the bottom edge: sit above it
-	ui.conv.Position = UDim2.new(0.5, 0, 1, (if UIRoot.mode() == "short" then -84 else -16) - lift)
+	-- phones (short canvas) carry the hex dock along the bottom edge: sit above it, centred on the dock's band
+	-- and no wider than it (P0 2026-11-27: it used to overlap the objective column)
+	local dockF = UIRoot.layer("Hud"):FindFirstChild("Dock")
+	if UIRoot.mode() == "short" and dockF and dockF:IsA("GuiObject") then
+		local size = UIRoot.size()
+		local colRight = Sp.l + 320 + Sp.s
+		local w = math.min(380, math.max(240, (dockF.Position.X.Offset - colRight) * 2))
+		local cx = math.clamp(dockF.Position.X.Offset, colRight + w / 2, math.max(colRight + w / 2, size.X - Sp.l - w / 2))
+		ui.conv.Size = UDim2.fromOffset(w, 0)
+		ui.conv.Position = UDim2.new(0, cx, 1, -(dockF.Size.Y.Offset + Sp.s * 2) - lift)
+	else
+		ui.conv.Size = UDim2.fromOffset(380, 0)
+		ui.conv.Position = UDim2.new(0.5, 0, 1, -16 - lift)
+	end
 	if show and cv then
 		local pct = progressPct(cv)
 		ui.convBar:set(pct / 100)
@@ -412,8 +480,29 @@ local function refresh()
 			ui.convCarry.Text = "Carrying a flux cell — inject it at the reactor (centre of the plaza)"
 		end
 	end
+	-- 3.1 (QA R1): never over an open panel, modal, cinematic or harvest. A card that is on screen when one opens
+	-- is put back and shown again afterwards; a results card that arrived meanwhile is shown then.
+	local busy = screenBusy()
+	if busy then
+		if ui.intro.Visible then
+			ui.intro.Visible = false
+			introToken += 1 -- cancels its auto-hide timer
+			if ui.introEventId then
+				introShown[ui.introEventId] = nil
+			end
+		end
+		if ui.summary.Visible then
+			ui.summary.Visible = false
+			summaryToken += 1
+			pendingSummary = pendingSummary or ui.summaryData
+		end
+	elseif pendingSummary then
+		local s = pendingSummary
+		pendingSummary = nil
+		showSummary(s)
+	end
 	-- intro cards: first time each event type is seen this session (deferred inside rifts)
-	if not inRift() and not ui.intro.Visible then
+	if not busy and not inRift() and not ui.intro.Visible and not ui.summary.Visible then
 		for _, v in list do
 			if not introShown[v.eventId] and v.phase ~= "ending" then
 				introShown[v.eventId] = true
@@ -437,7 +526,7 @@ local function devStrip()
 	local function dev(payload: { [string]: any })
 		task.spawn(function()
 			local ok, code = UIData.Profile.request("Event_Dev", payload)
-			UIRoot.toast(string.format("Event_Dev %s → %s", tostring(payload.action), tostring(code)), if ok then "success" else "error")
+			present(string.format("Event_Dev %s → %s", tostring(payload.action), tostring(code)), if ok then "success" else "error")
 		end)
 	end
 	for i, id in EventConfig.ORDER do
@@ -463,6 +552,7 @@ end
 function EventHud.init(_deps: any?)
 	EventClient.init()
 	build()
+	buildVisitBar()
 	devStrip()
 	EventClient.Notified:Connect(onNotify)
 	EventInteract.Captured:Connect(onCaptured)

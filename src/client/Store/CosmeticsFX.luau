@@ -79,6 +79,36 @@ local function wanted(slot: number): (string?, string?)
 	return (if type(atmo) == "string" and atmo ~= "" then atmo else nil), (if type(ring) == "string" and ring ~= "" then ring else nil)
 end
 
+-- Project Ascension (2026-12-01): atmosphere shells use the smooth PF_Assets.Meshes.AtmosphereSphere mesh (the planet skin
+-- mesh with RenderFidelity Automatic, set in Edit: the property cannot be written at runtime). A Ball part
+-- renders as a coarse ~20-segment mesh whose flat facets showed on every evolved planet's limb. RenderFidelity
+-- Automatic lets the engine use lower LODs at distance. Falls back to a Ball if the mesh asset is missing.
+local function shellPart(parent: Instance, props: { [string]: any }): BasePart
+	local assets = game:GetService("ReplicatedStorage"):FindFirstChild("PF_Assets")
+	local meshes = assets and assets:FindFirstChild("Meshes")
+	local tpl = meshes and meshes:FindFirstChild("AtmosphereSphere")
+	if not (tpl and tpl:IsA("MeshPart")) then
+		return part(parent, props)
+	end
+	local p = tpl:Clone()
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Massless = true
+	for _, ch in p:GetChildren() do
+		ch:Destroy()
+	end
+	for k, v in props do
+		if k ~= "ClassName" and k ~= "Shape" then
+			(p :: any)[k] = v
+		end
+	end
+	p.Parent = parent
+	return p
+end
+
 local function buildAtmosphere(folder: Folder, center: Vector3, R: number, id: string, q: string)
 	local e = ItemCatalog.COSMETICS[id]
 	if not e then
@@ -86,9 +116,9 @@ local function buildAtmosphere(folder: Folder, center: Vector3, R: number, id: s
 	end
 	local c1 = e.color or Color3.new(1, 1, 1)
 	local c2 = e.color2 or c1
-	part(folder, { Name = "AtmoShell", Shape = Enum.PartType.Ball, Size = Vector3.one * R * 2.26, CFrame = CFrame.new(center), Material = Enum.Material.ForceField, Color = c1, Transparency = 0.4 })
+	shellPart(folder, { Name = "AtmoShell", Shape = Enum.PartType.Ball, Size = Vector3.one * R * 2.26, CFrame = CFrame.new(center), Material = Enum.Material.ForceField, Color = c1, Transparency = 0.4 })
 	if q ~= "minimal" then
-		part(folder, { Name = "AtmoHaze", Shape = Enum.PartType.Ball, Size = Vector3.one * R * 2.1, CFrame = CFrame.new(center), Material = Enum.Material.Neon, Color = c2, Transparency = 0.93 })
+		shellPart(folder, { Name = "AtmoHaze", Shape = Enum.PartType.Ball, Size = Vector3.one * R * 2.1, CFrame = CFrame.new(center), Material = Enum.Material.Neon, Color = c2, Transparency = 0.93 })
 	end
 	local rate = BUDGET[q].aurora
 	if e.sky and rate > 0 then

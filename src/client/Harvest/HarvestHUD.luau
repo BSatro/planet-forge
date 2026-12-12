@@ -11,6 +11,7 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
 
 local VisualStyle = require(ReplicatedStorage.PF_Shared.Config.VisualStyle)
 local Styles = require(script.Parent.MeteorStyles)
@@ -24,6 +25,17 @@ local GOLD = Color3.fromRGB(255, 215, 90)
 local RED = Color3.fromRGB(255, 90, 90)
 local WHITE = Color3.new(1, 1, 1)
 local MAX_MARKERS = 6
+-- P0 2026-11-27 (edge-aware layout): emitter status block beside the reticle + margin to the safe area edge
+local STATUS_W, STATUS_H, BAR_W, BAR_H = 230, 16, 92, 4
+local EDGE = 8
+
+-- Galactic UI 3.0/3.1: one tier symbol per rarity, used by every harvest surface (target marker, capture flash,
+-- inbound notice) so rarity never relies on colour alone and always reads the same way
+local RARITY_MARK = { COMMON = "●", UNCOMMON = "◆", RARE = "▲", EPIC = "★", LEGENDARY = "★★", MYTHIC = "★★★", SECRET = "★★★★" }
+function HUD.rarityLabel(label: string?): string
+	local rt = string.upper(label or "")
+	return if RARITY_MARK[rt] then RARITY_MARK[rt] .. "  " .. rt else rt
+end
 
 local function new(className: string, props: { [string]: any }, parent: Instance?): any
 	local i = Instance.new(className)
@@ -46,7 +58,9 @@ end
 
 local function label(parent: Instance, props: { [string]: any }): TextLabel
 	props.BackgroundTransparency = props.BackgroundTransparency or 1
-	props.Font = props.Font or Enum.Font.GothamBold
+	if props.Font == nil and props.FontFace == nil then
+		props.FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold) -- Galactic UI 3.0 (was Gotham)
+	end
 	props.TextColor3 = props.TextColor3 or C.Text
 	props.BorderSizePixel = 0
 	return new("TextLabel", props, parent)
@@ -71,7 +85,7 @@ local function button(parent: Instance, props: { [string]: any }, text: string, 
 	props.BackgroundTransparency = 0.15
 	props.AutoButtonColor = true
 	props.Text = text
-	props.Font = Enum.Font.GothamBlack
+	props.FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold)
 	props.TextColor3 = color
 	props.TextScaled = true
 	props.BorderSizePixel = 0
@@ -99,8 +113,8 @@ local function buildMarker(parent: Instance, index: number): any
 	perfectStroke.Transparency = 0.3
 	local ring, ringStroke = circle(root, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(2, 2), ZIndex = 4 }, WHITE, 2.5)
 	local name = label(root, { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -8), Size = UDim2.fromOffset(200, 18), TextSize = 15, Text = "", TextStrokeTransparency = 0.4, ZIndex = 5 })
-	local rarity = label(root, { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -27), Size = UDim2.fromOffset(200, 14), TextSize = 12, Font = Enum.Font.GothamBlack, Text = "", TextStrokeTransparency = 0.4, ZIndex = 5 })
-	local state = label(root, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 8), Size = UDim2.fromOffset(200, 18), TextSize = 15, Font = Enum.Font.GothamBlack, Text = "", TextStrokeTransparency = 0.4, ZIndex = 5 })
+	local rarity = label(root, { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -27), Size = UDim2.fromOffset(200, 14), TextSize = 12, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), Text = "", TextStrokeTransparency = 0.4, ZIndex = 5 })
+	local state = label(root, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 8), Size = UDim2.fromOffset(200, 18), TextSize = 15, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), Text = "", TextStrokeTransparency = 0.4, ZIndex = 5 })
 	local barBack = frame(root, { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 4), Size = UDim2.new(0.9, 0, 0, 3), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 5 })
 	local bar = frame(barBack, { Size = UDim2.fromScale(0, 1), BackgroundTransparency = 0, BackgroundColor3 = C.Cyan, ZIndex = 6 })
 	return { root = root, brackets = brackets, band = band, bandStroke = bandStroke, perfect = perfect, perfectStroke = perfectStroke, ring = ring, ringStroke = ringStroke, name = name, rarity = rarity, state = state, barBack = barBack, bar = bar }
@@ -125,7 +139,7 @@ function HUD.new(playerGui: Instance)
 	end
 	self.arrows = {}
 	for i = 1, MAX_MARKERS do
-		table.insert(self.arrows, label(world, { Name = "Arrow" .. i, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(34, 34), Text = "▲", TextSize = 30, Font = Enum.Font.GothamBlack, Visible = false, TextStrokeTransparency = 0.3, ZIndex = 6 }))
+		table.insert(self.arrows, label(world, { Name = "Arrow" .. i, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(34, 34), Text = "▲", TextSize = 30, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), Visible = false, TextStrokeTransparency = 0.3, ZIndex = 6 }))
 	end
 	local ret = frame(world, { Name = "Reticle", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(46, 46), ZIndex = 8 })
 	local retRing, retStroke = circle(ret, { Size = UDim2.fromScale(1, 1), ZIndex = 8 }, WHITE, 2)
@@ -138,8 +152,11 @@ function HUD.new(playerGui: Instance)
 	-- charge ring grows inside the reticle; emitter status + reload / charge bar sit to its RIGHT so they never
 	-- cover the target marker's own labels (rarity / name above it, lock state below it)
 	local charge, chargeStroke = circle(ret, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.25, 0.25), Visible = false, ZIndex = 8 }, GOLD, 3)
-	local status = label(ret, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, 14, 0.5, -4), Size = UDim2.fromOffset(230, 16), TextSize = 13, Font = Enum.Font.GothamBlack, TextXAlignment = Enum.TextXAlignment.Left, Text = "", TextStrokeTransparency = 0.35, ZIndex = 9 })
-	local cdBack = frame(ret, { AnchorPoint = Vector2.new(0, 0), Position = UDim2.new(1, 14, 0.5, 6), Size = UDim2.fromOffset(92, 4), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 9 })
+	-- P0 2026-11-27: the status line and the reload / charge bar are positioned every frame by :_placeStatus (right of
+	-- the reticle, flipped left near the right edge, above it near the bottom edge, clamped to the safe area). They
+	-- used to be fixed to the reticle's right and ran off-screen when aiming near the right / bottom edge.
+	local status = label(world, { Name = "EmitterStatus", AnchorPoint = Vector2.zero, Size = UDim2.fromOffset(STATUS_W, STATUS_H), TextSize = 13, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextXAlignment = Enum.TextXAlignment.Left, Text = "", TextStrokeTransparency = 0.35, ZIndex = 9 })
+	local cdBack = frame(world, { Name = "EmitterBar", AnchorPoint = Vector2.zero, Size = UDim2.fromOffset(BAR_W, BAR_H), BackgroundTransparency = 0.5, BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 9 })
 	local cd = frame(cdBack, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0, BackgroundColor3 = C.Cyan, ZIndex = 10 })
 	self.reticle = { root = ret, ring = retRing, stroke = retStroke, dot = dot, ticks = ticks, cdBack = cdBack, cd = cd, charge = charge, chargeStroke = chargeStroke, status = status }
 
@@ -150,21 +167,25 @@ function HUD.new(playerGui: Instance)
 
 	local panel = frame(overlay, { Name = "Panel", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 74), Size = UDim2.fromOffset(300, 150), BackgroundTransparency = 0.25 })
 	panelStyle(panel)
+	self.panel = panel
 	new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 8) }, panel)
-	label(panel, { Size = UDim2.new(1, 0, 0, 22), Text = "GRAVITY HARVESTER", Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = C.Cyan, TextXAlignment = Enum.TextXAlignment.Left })
+	label(panel, { Size = UDim2.new(1, 0, 0, 22), Text = "GRAVITY HARVESTER", FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextSize = 18, TextColor3 = C.Cyan, TextXAlignment = Enum.TextXAlignment.Left })
 	self.energyText = label(panel, { Position = UDim2.fromOffset(0, 28), Size = UDim2.new(1, 0, 0, 16), Text = "HARVEST ENERGY", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left })
 	local eBack = frame(panel, { Position = UDim2.fromOffset(0, 47), Size = UDim2.new(1, 0, 0, 8), BackgroundTransparency = 0.4, BackgroundColor3 = Color3.fromRGB(30, 36, 54) })
 	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, eBack)
 	self.energyBar = frame(eBack, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0, BackgroundColor3 = C.Violet })
 	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, self.energyBar)
 	self.matText = label(panel, { Position = UDim2.fromOffset(0, 62), Size = UDim2.new(1, 0, 0, 38), RichText = true, TextWrapped = true, Text = "", TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top })
-	self.sessionText = label(panel, { Position = UDim2.fromOffset(0, 104), Size = UDim2.new(1, 0, 0, 18), Text = "Captures this session: 0", TextSize = 13, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left })
+	self.sessionText = label(panel, { Position = UDim2.fromOffset(0, 104), Size = UDim2.new(1, 0, 0, 18), Text = "Captures this session: 0", TextSize = 13, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.SemiBold), TextXAlignment = Enum.TextXAlignment.Left })
 	self.focusText = label(panel, { Position = UDim2.fromOffset(0, 124), Size = UDim2.new(1, 0, 0, 18), Text = "", TextSize = 13, TextColor3 = GOLD, TextXAlignment = Enum.TextXAlignment.Left })
+	-- co-op crew strip (2026-12-01): the other operators on this harvester; hidden when harvesting alone
+	self.crewText = label(panel, { Name = "Crew", Position = UDim2.fromOffset(0, 146), Size = UDim2.new(1, 0, 0, 18), Text = "", RichText = true, TextSize = 13, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextColor3 = C.Cyan, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Visible = false })
+	self._crewExtra = 0
 
-	self.noticeLabel = label(overlay, { Name = "Notice", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 232), Size = UDim2.fromOffset(300, 22), TextSize = 15, Font = Enum.Font.GothamBlack, TextXAlignment = Enum.TextXAlignment.Right, Text = "", TextStrokeTransparency = 0.35, TextTransparency = 1, ZIndex = 21 })
+	self.noticeLabel = label(overlay, { Name = "Notice", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 232), Size = UDim2.fromOffset(300, 22), TextSize = 15, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextXAlignment = Enum.TextXAlignment.Right, Text = "", TextStrokeTransparency = 0.35, TextTransparency = 1, ZIndex = 21 })
 
-	self.feedback = label(overlay, { Name = "Feedback", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.3), Size = UDim2.fromOffset(700, 56), Font = Enum.Font.GothamBlack, TextSize = 44, Text = "", TextStrokeTransparency = 0.3, TextTransparency = 1 })
-	self.feedbackSub = label(overlay, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.3, 40), Size = UDim2.fromOffset(700, 26), Font = Enum.Font.GothamBold, TextSize = 20, Text = "", TextStrokeTransparency = 0.4, TextTransparency = 1 })
+	self.feedback = label(overlay, { Name = "Feedback", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.3), Size = UDim2.fromOffset(700, 56), FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextSize = 44, Text = "", TextStrokeTransparency = 0.3, TextTransparency = 1 })
+	self.feedbackSub = label(overlay, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.3, 40), Size = UDim2.fromOffset(700, 26), FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextSize = 20, Text = "", TextStrokeTransparency = 0.4, TextTransparency = 1 })
 
 	local tut = frame(overlay, { Name = "Tutorial", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 18), Size = UDim2.fromOffset(600, 74), BackgroundTransparency = 0.2, Visible = false })
 	panelStyle(tut)
@@ -172,7 +193,7 @@ function HUD.new(playerGui: Instance)
 	self.tutText = label(tut, { Position = UDim2.fromOffset(12, 24), Size = UDim2.new(1, -24, 0, 44), TextSize = 20, TextWrapped = true, RichText = true, Text = "" })
 	self.tutorial = tut
 
-	self.hints = label(overlay, { Name = "Hints", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -14), Size = UDim2.fromOffset(820, 22), TextSize = 15, Font = Enum.Font.GothamMedium, TextStrokeTransparency = 0.5, Text = "" })
+	self.hints = label(overlay, { Name = "Hints", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -14), Size = UDim2.fromOffset(820, 22), TextSize = 15, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.SemiBold), TextStrokeTransparency = 0.5, Text = "" })
 
 	local exit = button(overlay, { Name = "Exit", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 18), Size = UDim2.fromOffset(130, 44) }, "EXIT  [Q]", C.Text, false)
 	exit.Activated:Connect(function()
@@ -202,6 +223,7 @@ function HUD.new(playerGui: Instance)
 	end)
 	self.touch = touch
 	self.fireButton = fire
+	self.nextButton = nxt
 
 	self.popups = frame(overlay, { Name = "Popups", Size = UDim2.fromScale(1, 1) })
 
@@ -216,10 +238,10 @@ function HUD.new(playerGui: Instance)
 	self.hintScale = new("UIScale", { Scale = 1 }, hintRoot)
 	local banner = frame(hintRoot, { Name = "Banner", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 58), Size = UDim2.fromOffset(620, 72), BackgroundTransparency = 0.2, Visible = false })
 	panelStyle(banner)
-	self.bannerTitle = label(banner, { Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 18), TextSize = 15, Font = Enum.Font.GothamBlack, TextColor3 = C.Cyan, Text = "COSMIC CORE HUNT" })
-	self.bannerText = label(banner, { Position = UDim2.fromOffset(14, 26), Size = UDim2.new(1, -28, 0, 40), TextSize = 16, Font = Enum.Font.GothamMedium, TextWrapped = true, Text = "" })
+	self.bannerTitle = label(banner, { Position = UDim2.fromOffset(0, 6), Size = UDim2.new(1, 0, 0, 18), TextSize = 15, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextColor3 = C.Cyan, Text = "COSMIC CORE HUNT" })
+	self.bannerText = label(banner, { Position = UDim2.fromOffset(14, 26), Size = UDim2.new(1, -28, 0, 40), TextSize = 16, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.SemiBold), TextWrapped = true, Text = "" })
 	self.banner = banner
-	self.toast = label(hintRoot, { Name = "Toast", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -120), Size = UDim2.fromOffset(600, 30), TextSize = 20, Font = Enum.Font.GothamBold, TextStrokeTransparency = 0.3, TextTransparency = 1, Text = "" })
+	self.toast = label(hintRoot, { Name = "Toast", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -120), Size = UDim2.fromOffset(600, 30), TextSize = 20, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), TextStrokeTransparency = 0.3, TextTransparency = 1, Text = "" })
 	self.hintGui = hint
 
 	-- the top-centre strip belongs to the Cosmic World Events chips (EventHud) while an event is shown:
@@ -240,9 +262,115 @@ function HUD.new(playerGui: Instance)
 		place()
 	end)
 
+	-- P0 2026-11-27: safe-area probes (empty, input-transparent). CoreUISafeInsets = clear of the Roblox top bar and
+	-- notches (text); DeviceSafeInsets = notch / home indicator only (buttons). Read in this HUD's pixel space.
+	self._probes = {}
+	for key, ins in { core = "CoreUISafeInsets", device = "DeviceSafeInsets" } do
+		pcall(function()
+			local g = new("ScreenGui", { Name = "PF_HarvestSafeArea_" .. key, ResetOnSpawn = false, DisplayOrder = 0 })
+			g.ScreenInsets = (Enum.ScreenInsets :: any)[ins]
+			self._probes[key] = frame(g, { Name = "Area", Size = UDim2.fromScale(1, 1) })
+			g.Parent = playerGui
+		end)
+	end
+
 	gui.Parent = playerGui
 	hint.Parent = playerGui
 	return self
+end
+
+-- Safe rectangle in this HUD's viewport pixels { l, t, r, b } (r / b are coordinates). "core" also avoids the
+-- Roblox top bar; "device" only the notch / home indicator. Falls back to the top-bar inset if probes are missing.
+function HUD:_safe(kind: string): { l: number, t: number, r: number, b: number }
+	local g = self.gui
+	local gp, gs = g.AbsolutePosition, g.AbsoluteSize
+	local f = self._probes and self._probes[kind]
+	if f and f.AbsoluteSize.X > 0 and gs.X > 0 then
+		local fp, fs = f.AbsolutePosition, f.AbsoluteSize
+		return {
+			l = math.max(0, fp.X - gp.X),
+			t = math.max(0, fp.Y - gp.Y),
+			r = math.min(gs.X, fp.X + fs.X - gp.X),
+			b = math.min(gs.Y, fp.Y + fs.Y - gp.Y),
+		}
+	end
+	local top = if kind == "core" then GuiService:GetGuiInset().Y else 0
+	return { l = 0, t = top, r = gs.X, b = gs.Y }
+end
+
+-- Emitter status + reload bar beside the reticle at p (the reticle itself always stays on the true aim point).
+function HUD:_placeStatus(p: Vector2, size: number, visible: boolean)
+	local r = self.reticle
+	local st, bar = r.status, r.cdBack
+	st.Visible = visible
+	bar.Visible = visible and self._cdWanted == true
+	if not visible then
+		return
+	end
+	local safe = self:_safe("core")
+	local half = size / 2
+	local gap = self._statusX or 14
+	local textW = math.clamp(st.TextBounds.X, 40, STATUS_W)
+	local blockW = math.max(textW, if bar.Visible then BAR_W else 0)
+	local blockH = STATUS_H + (if bar.Visible then 2 + BAR_H else 0)
+	local x: number
+	local onRight = true
+	if p.X + half + gap + blockW <= safe.r - EDGE then
+		x = p.X + half + gap
+	elseif p.X - half - gap - blockW >= safe.l + EDGE then
+		x, onRight = p.X - half - gap - blockW, false
+	else
+		x = math.clamp(p.X + half + gap, safe.l + EDGE, math.max(safe.l + EDGE, safe.r - EDGE - blockW))
+	end
+	local y = p.Y - blockH / 2
+	if y + blockH > safe.b - EDGE then
+		y = p.Y - half - 6 - blockH -- near the bottom edge: above the reticle
+	end
+	y = math.clamp(y, safe.t + EDGE, math.max(safe.t + EDGE, safe.b - EDGE - blockH))
+	if onRight then
+		st.TextXAlignment = Enum.TextXAlignment.Left
+		st.Position = UDim2.fromOffset(x, y)
+		bar.Position = UDim2.fromOffset(x, y + STATUS_H + 2)
+	else
+		st.TextXAlignment = Enum.TextXAlignment.Right
+		st.Position = UDim2.fromOffset(x + blockW - STATUS_W, y)
+		bar.Position = UDim2.fromOffset(x + blockW - BAR_W, y + STATUS_H + 2)
+	end
+	self._statusSide = if onRight then "right" else "left"
+	self._statusRect = { x = x, y = y, w = blockW, h = blockH }
+end
+
+-- Keeps a target marker's text (rarity + name above, state below) inside the safe area; the brackets and rings stay
+-- centred on the target.
+function HUD:_fitMarkerLabels(m: any, p: Vector2, size: number, safe: any)
+	local half = size / 2
+	local function dxFor(l: TextLabel): number
+		local hw = math.max(20, l.TextBounds.X / 2)
+		local cx = math.clamp(p.X, safe.l + EDGE + hw, math.max(safe.l + EDGE + hw, safe.r - EDGE - hw))
+		return cx - p.X
+	end
+	local aboveTop = p.Y - half - 8 - 18 - 19
+	local stateBottom = p.Y + half + 8 + 18
+	local labelsBelow = aboveTop < safe.t + EDGE
+	local stateAbove = (not labelsBelow) and stateBottom > safe.b - EDGE
+	if labelsBelow then
+		m.name.AnchorPoint = Vector2.new(0.5, 0)
+		m.name.Position = UDim2.new(0.5, dxFor(m.name), 1, 8 + 18 + 4)
+		m.rarity.AnchorPoint = Vector2.new(0.5, 0)
+		m.rarity.Position = UDim2.new(0.5, dxFor(m.rarity), 1, 8 + 18 + 4 + 18)
+	else
+		m.name.AnchorPoint = Vector2.new(0.5, 1)
+		m.name.Position = UDim2.new(0.5, dxFor(m.name), 0, -8)
+		m.rarity.AnchorPoint = Vector2.new(0.5, 1)
+		m.rarity.Position = UDim2.new(0.5, dxFor(m.rarity), 0, -27)
+	end
+	if stateAbove then
+		m.state.AnchorPoint = Vector2.new(0.5, 1)
+		m.state.Position = UDim2.new(0.5, dxFor(m.state), 0, -8 - 18 - 19 - 4)
+	else
+		m.state.AnchorPoint = Vector2.new(0.5, 0)
+		m.state.Position = UDim2.new(0.5, dxFor(m.state), 1, 8)
+	end
 end
 
 -- UIScale scales a frame from its top-left, so the scaled roots are sized 1/s to keep filling the screen.
@@ -255,6 +383,47 @@ function HUD:setViewport(vp: Vector2)
 		self.overlay.Size = UDim2.fromScale(1 / s, 1 / s)
 		self.hintRoot.Size = UDim2.fromScale(1 / s, 1 / s)
 	end
+	-- P0 2026-11-27: keep FIRE / NEXT / EXIT, the panel, the notice line and the hints inside the device safe area
+	-- (notch, home indicator). Desktop insets are 0, so desktop positions are unchanged.
+	local safe = self:_safe("device")
+	local gs = self.gui.AbsoluteSize
+	local insL, insT, insR, insB = safe.l, safe.t, math.max(0, gs.X - safe.r), math.max(0, gs.Y - safe.b)
+	local key = string.format("%d|%d|%d|%d|%.3f", insL, insT, insR, insB, s)
+	if key ~= self._insetKey then
+		self._insetKey = key
+		local k = 1 / s
+		self.fireButton.Position = UDim2.new(1, -(34 + insR * k), 1, -(56 + insB * k))
+		self.nextButton.Position = UDim2.new(1, -(184 + insR * k), 1, -(80 + insB * k))
+		self.exitButton.Position = UDim2.new(1, -(18 + insR * k), 0, 18 + insT * k)
+		self.panel.Position = UDim2.new(1, -(18 + insR * k), 0, 74 + insT * k)
+		self.noticeLabel.Position = UDim2.new(1, -(18 + insR * k), 0, 232 + self._crewExtra + insT * k)
+		self.hints.Position = UDim2.new(0.5, (insL - insR) * 0.5 * k, 1, -(14 + insB * k))
+	end
+end
+
+-- Co-op: names of the other players operating this harvester (empty = solo). `owner` is the planet owner's
+-- display name when the local player is visiting.
+function HUD:setCrew(names: { string }, owner: string?)
+	local n = #names
+	local extra = if n > 0 then 22 else 0
+	if n > 0 then
+		local shown = {}
+		for i = 1, math.min(n, 3) do
+			shown[i] = names[i]
+		end
+		local list = table.concat(shown, ", ") .. (if n > 3 then string.format(" +%d", n - 3) else "")
+		self.crewText.Text = string.format("CO-OP  <font color=\"#FFFFFF\">%s</font>", list)
+	else
+		self.crewText.Text = ""
+	end
+	self.crewText.Visible = n > 0
+	if owner and n > 0 then
+		self.crewText.Text ..= string.format("  <font color=\"#9AA4BF\">· %s's planet</font>", owner)
+	end
+	self.panel.Size = UDim2.fromOffset(300, 150 + extra)
+	local p = self.noticeLabel.Position
+	self.noticeLabel.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset - self._crewExtra + extra)
+	self._crewExtra = extra
 end
 
 function HUD:setActive(on: boolean)
@@ -272,7 +441,9 @@ function HUD:setReticle(pos: Vector2, color: Color3, cooldownFrac: number, visib
 	if missAge < 0.35 then
 		color = RED:Lerp(color, missAge / 0.35)
 		if not calm then
-			p = pos + Vector2.new(math.sin(missAge * 60) * 6 * (1 - missAge / 0.35), 0)
+			-- Galactic UI 3.0 (QA D7): miss feedback is a centred flinch (size), never a positional shake, so the
+			-- drawn reticle always stays on the authoritative aim point
+			size = 46 * (1 - 0.18 * math.abs(math.sin(missAge * 30)) * (1 - missAge / 0.35))
 		end
 	end
 	local popAge = now - (self._popT or -10)
@@ -282,6 +453,7 @@ function HUD:setReticle(pos: Vector2, color: Color3, cooldownFrac: number, visib
 	r.root.Visible = visible
 	r.root.Position = UDim2.fromOffset(p.X, p.Y)
 	r.root.Size = UDim2.fromOffset(size, size)
+	self:_placeStatus(p, size, visible)
 	r.stroke.Color = color
 	r.dot.BackgroundColor3 = color
 	for _, t in r.ticks do
@@ -312,6 +484,7 @@ end
 -- items: { id, pos: Vector2, size: number (px), onScreen, color, name, lockProgress, locked, hovered,
 --          ringScale, bandScale, bandWidth, perfectScale, inWindow, perfect, tutorial, edge: Vector2?, edgeAngle }
 function HUD:updateMarkers(items: { any })
+	local safe = self:_safe("core")
 	for i, m in self.markers do
 		local it = items[i]
 		local arrow = self.arrows[i]
@@ -362,31 +535,54 @@ function HUD:updateMarkers(items: { any })
 			m.bandStroke.Transparency = if it.inWindow then 0.25 else 0.6
 			m.perfect.Size = UDim2.fromScale(it.perfectScale, it.perfectScale)
 		end
+		self:_fitMarkerLabels(m, it.pos, it.size * scale, safe)
 		m.name.Text = it.name
 		m.name.TextColor3 = it.color
-		m.rarity.Text = it.rarityText or ""
+		-- Galactic UI 3.0: a tier symbol before the name, so rarity never relies on colour alone
+		m.rarity.Text = HUD.rarityLabel(it.rarityText)
 		m.rarity.TextColor3 = it.rarityColor or it.color
 		m.barBack.Visible = it.hovered and not it.locked and it.lockProgress > 0
 		m.bar.Size = UDim2.fromScale(it.lockProgress, 1)
+		-- Galactic UI 3.1 (QA): one status hierarchy. The marker describes only the TARGET (detected / locking /
+		-- locked / release timing); the emitter line beside the reticle owns the weapon state and the next action
+		-- (see :setEmitter). "HOLD TO CHARGE" used to be printed by both at once.
 		if it.stateText then
 			m.state.Text = it.stateText
 			m.state.TextColor3 = it.stateColor or WHITE
 		elseif it.locked then
 			local em = it.emitter or "charged"
 			if em == "charged" then
-				m.state.Text = if it.perfect then "PERFECT — RELEASE!" elseif it.inWindow then "RELEASE NOW" else "LOCKED · WAIT FOR GREEN"
+				-- the release cue belongs on the target: it is timed to the ring on this marker
+				m.state.Text = if it.perfect then "PERFECT — RELEASE!" elseif it.inWindow then "RELEASE NOW" else "LOCKED"
 				m.state.TextColor3 = if it.perfect then GOLD elseif it.inWindow then GREEN else C.Cyan
 			else
-				m.state.Text = if em == "charging" then "LOCKED · CHARGING" elseif em == "ready" then "LOCKED · HOLD TO CHARGE" else "LOCKED"
+				m.state.Text = "LOCKED"
 				m.state.TextColor3 = C.Cyan
 			end
 		elseif it.hovered then
-			m.state.Text = if it.lockProgress > 0 then "LOCKING…" else ""
-			m.state.TextColor3 = WHITE
+			if it.emitter == "charged" and it.inWindow and not it.phased then
+				m.state.Text = if it.perfect then "PERFECT — RELEASE!" else "RELEASE NOW"
+				m.state.TextColor3 = if it.perfect then GOLD else GREEN
+			else
+				m.state.Text = if it.lockProgress > 0 then "LOCKING…" else "TARGET"
+				m.state.TextColor3 = WHITE
+			end
 		else
 			m.state.Text = ""
 		end
 	end
+	-- remember what the reticle is on, for the emitter line
+	local focus = "none"
+	for _, it in items do
+		if it.locked and it.onScreen then
+			focus = if it.phased then "phased" elseif it.inWindow then "window" else "locked"
+			break
+		elseif it.hovered and it.onScreen and not it.telegraph then
+			-- a release also fires at the aimed (unlocked) target; the lock only makes the pulse home in
+			focus = if it.phased then "phased" elseif it.inWindow then "window" else "target"
+		end
+	end
+	self._focus = focus
 end
 
 -- Pulse emitter state. e = { mode = "reload" | "ready" | "charging" | "charged" | "firing", frac (0..1:
@@ -396,7 +592,8 @@ function HUD:setEmitter(e: any)
 	local r = self.reticle
 	local mode = e.mode
 	local frac = math.clamp(e.frac or 0, 0, 1)
-	r.cdBack.Visible = mode ~= "ready"
+	self._cdWanted = mode ~= "ready"
+	r.cdBack.Visible = self._cdWanted and r.root.Visible
 	r.cd.Size = UDim2.fromScale(frac, 1)
 	r.cd.BackgroundColor3 = if mode == "charged" then GREEN elseif mode == "charging" then GOLD else C.Cyan
 	local cs = if mode == "charging" or mode == "charged" then frac else 0
@@ -404,17 +601,33 @@ function HUD:setEmitter(e: any)
 	r.charge.Size = UDim2.fromScale(0.25 + 0.75 * cs, 0.25 + 0.75 * cs)
 	r.chargeStroke.Color = if mode == "charged" then GREEN else GOLD
 	r.chargeStroke.Thickness = if mode == "charged" then 4 else 3
+	-- Galactic UI 3.1: the emitter line = weapon state + the ONE next action for what the reticle is on
+	-- (SEARCHING -> TARGET -> LOCKED -> CHARGING -> CHARGED -> PULSE IN FLIGHT -> RELOADING). Capture / miss
+	-- results stay the big centre flash. Display only: timings and validation are untouched.
+	local focus = self._focus or "none"
 	local text, color
 	if mode == "reload" then
 		text, color = string.format("RELOADING  %.1fs", e.remaining or 0), DIM
 	elseif mode == "firing" then
 		text, color = "PULSE IN FLIGHT", C.Cyan
 	elseif mode == "charging" then
-		text, color = "CHARGING…", GOLD
+		text, color = if focus == "none" then "CHARGING… · AIM AT A CORE" else "CHARGING…", GOLD
 	elseif mode == "charged" then
-		text, color = "CHARGED · RELEASE ON GREEN", GREEN
+		text, color = if focus == "window" then "CHARGED" elseif focus == "phased" then "CHARGED · WAIT" elseif focus == "none" then "CHARGED · AIM AT A CORE" else "CHARGED · RELEASE ON GREEN", GREEN
 	else
-		text, color = e.readyText or "READY · HOLD TO CHARGE", WHITE
+		if e.readyText then
+			text = e.readyText
+		elseif focus == "phased" then
+			text = "READY · WAIT" -- same wording as the charged/phased state; the marker explains the phase
+		elseif focus ~= "none" then
+			-- a release also hits an aimed, unlocked target, so charging is the next action whether or not the
+			-- lock has completed (the marker shows TARGET / LOCKING… / LOCKED). QA 3.1: this used to flip between
+			-- "HOLD TO CHARGE" and "KEEP AIM TO LOCK" with the ring timing.
+			text = "READY · HOLD TO CHARGE"
+		else
+			text = "SEARCHING · AIM AT A CORE"
+		end
+		color = WHITE
 	end
 	r.status.Text = text
 	r.status.TextColor3 = color
@@ -430,12 +643,7 @@ end
 -- Extra horizontal gap (px) between the reticle and its status line, so the status never sits on the
 -- hovered / locked target's resonance ring.
 function HUD:setStatusClearance(px: number)
-	local x = 14 + math.floor(px)
-	if x ~= self._statusX then
-		self._statusX = x
-		self.reticle.status.Position = UDim2.new(1, x, 0.5, -4)
-		self.reticle.cdBack.Position = UDim2.new(1, x, 0.5, 6)
-	end
+	self._statusX = 14 + math.floor(px) -- applied by :_placeStatus on the next reticle update
 end
 
 -- One short line under the panel (newest wins): new reaction available, rare meteor inbound...
@@ -501,7 +709,7 @@ end
 function HUD:popup(text: string, color: Color3, pos: Vector2?)
 	local s = self.scale.Scale
 	local p = (pos or Vector2.new(self.gui.AbsoluteSize.X / 2, self.gui.AbsoluteSize.Y * 0.42)) / s
-	local l = label(self.popups, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(360, 30), TextSize = 26, Font = Enum.Font.GothamBlack, Text = text, TextColor3 = color, TextStrokeTransparency = 0.3 })
+	local l = label(self.popups, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p.X, p.Y), Size = UDim2.fromOffset(360, 30), TextSize = 26, FontFace = Font.new("rbxasset://fonts/families/TitilliumWeb.json", Enum.FontWeight.Bold), Text = text, TextColor3 = color, TextStrokeTransparency = 0.3 })
 	TweenService:Create(l, TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = UDim2.fromOffset(p.X, p.Y - 90), TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
 	task.delay(1.5, function()
 		l:Destroy()

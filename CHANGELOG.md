@@ -2,6 +2,634 @@
 
 Format: newest first. ADR = Architecture Decision Record (Accepted / Proposed / Pending-human).
 
+## 2026-12-09 — Settlement Progression System (replaces structures + Build menu)
+### Where and safety
+- Studio place (Team Create). Every pushed edit was hash-guarded against its Studio base; the final drift check found 208 scripts in Studio identical to the repo. Saved as **version 264**. **Nothing was published.**
+- New: `SettlementStageConfig` (`PF_Shared.Config`), `SettlementRules`, `SettlementLayout`, `SettlementView` (`PF_Shared.Settlement`), `SettlementService` (server), `ColonyBuilder` (server World), `SettlementPanel` (HUD widget), `Settlement.spec`.
+- Changed: ProfileSchema (`colony` section), ProtectionService (now gates SettlementService), DevCommandService, NetConfig, Main ORDER, EconomyConfig reasons, ProtectionConfig comment, PlanetVisualPublisher (`PublishSettlement`, additive), UIController (one init block), `Protection.spec`.
+- Removed: StructureService, StructureConfig, StructureRules, StructureBuilder, BuildMenuModel, BuildMenuPanel, Structure.spec, BuildMenu.spec, the `Structure_Build` remote. Not touched: EconomyService, PlanetSlotService, Flight, TravelButtons and every other remote.
+
+### Decision: one service, not a wrapper
+- The brief allowed either; StructureService was replaced, not kept as a thin wrapper, so there is one code path for colony state. Its useful parts (station-relative surface sites, the raycast rock test, the protection provider / attack gate, the dev war zone) moved into SettlementService and SettlementLayout.
+
+### Decision: stage fields read as named
+- `minDna` is what the planet must reach to be at a stage, so it gates advancing **into** it; `costToAdvance` is paid to advance **from** a stage. Lone Survivor → Hamlet is therefore free once Life 10 / Water 5 are reached (still a button press, never automatic), and Province's cost is unused until a stage 7 exists.
+- **getNextStage:** the brief's fix (`STAGES[idx + 1]`) would skip a stage, because `STAGES` is keyed by stage number 0..6 and `getStageIndex` is 1-based. Next / previous stages are looked up by id; the spec checks every step.
+
+### Decision: raids drop one stage
+- At HP 0 the colony falls one stage (Lone Survivor can't fall), loses its undeposited store and refills HP. The raider gets that store plus 10 % of the Credits the lost stage cost (`ColonyRaid`). `ColonyDestroyed` gives the owner raid protection through ProtectionService (as `StructureService.Destroyed` did).
+- Protection rules are unchanged from §18: a protected colony can't be damaged outside war zones, the newbie shield holds even in a war zone, newbies can't attack, owners can't damage their own colony. HP regenerates slowly (0.05/s) while the owner is online.
+
+### Decision: production and old saves
+- Production runs only while the owner is online, is stored (capped at 10 minutes of output) and deposited every 10 s as whole units (`ColonyIncome`).
+- A retired `profile.structures` section is refunded once at load: each standing structure's build cost (destroyed ones nothing), reason `ColonyRefund`, and the section is removed. The structures were never published, so this only affects Studio and test saves.
+
+### Decision: the colony card on phones
+- Play showed the card on top of the travel buttons on phones narrower than ~860 px. Placement now never covers controls (travel buttons, dock, Systems fan, boost bar, convergence card, visit bar, touch controls). It covers informational HUD only when nothing else fits, choosing the position that covers least. The informational items are event chips, the protection chip, the planet column, ForgeBot's tip and the thumbstick zone.
+
+### Verification
+- Unit: `Settlement.spec` 12 tests, including a raid by a second (stub) player; full suite 26 specs **256/256**; require sweep **100/100**; client compile 80/80.
+- Play (one player): refusals DNA_LOW and INSUFFICIENT_FUNDS through the real remote; Lone Survivor → Province from the card button with exact payments; deposits every ~10 s; every damage rule incl. a fall Province → Metropolis with raid protection; HP regen; legacy refund; JSON round trip; card hidden off-planet; six viewports without covering a control. Console clean apart from the known boot asset lines. Details in TASKS SE-9 / SE-10.
+- Not verified by eye: the screen capture returned no 3D this session, so the buildings were checked by geometry (counts, surface contact, roof orientation, clearance from spawn / pads / harvester). See TASKS SE-13.
+
+### Rollback
+- Revert to **version 259** (the Build Menu save, the last one before this work; versions 260–263 were saved in between and may hold part of this change). Version 256, as the brief says, would also drop the Build Menu. Restore the removed files from git.
+
+## 2026-12-08 (evening) — Build Menu: place structures on your planet
+### Where and safety
+- Studio place (Team Create). Drift check first: all 205 scripts matched the last commit. Saved as **version 259**. **Nothing was published.**
+- New: `BuildMenuModel` (pure, `PF_Shared.Structures`), `BuildMenuPanel` (HUD widget, `PF_Client.UI.Panels`), `BuildMenu.spec`.
+- Changed (additive): `StructureService` (the `Structure_Build` handler accepts `action = "build"`), `UIController` (one init block).
+- Not touched: `StructureService:Build`, `StructureConfig`, `StructureRules`, `EconomyService:Transact`, every other remote.
+
+### Decision: a HUD card, not a modal panel
+- The planet stays visible while building, like the other HUD widgets. A BUILD button (hotkey N) appears only on your own planet; it opens the card, and leaving the planet closes it. The card hides while a modal panel is open.
+
+### Decision: the client mirrors the server's limits
+- `BuildMenuModel.view` disables a row for the same reasons the server would refuse it: base full (8), type limit, cost not payable, plus not loaded / not on your planet / a request in flight. A spec checks all 50 count combinations against `StructureRules.canBuild`.
+- The server is still the authority. Counts come from the replicated structure models (tag `Structure`, `OwnerUserId`, `TypeId`), Credits and materials from the profile snapshot.
+
+### Decision: war zones, newbies and protection don't block building
+- Building is always on your own planet, so all three are allowed. War zones only change who can damage structures.
+
+### Decision: placement
+- Bottom-centre, rising above anything under it (TravelButtons, dock, Systems fan, flight boost bar, convergence card, touch controls), never up to the top-centre ProtectionChip.
+- ForgeBot's tip is avoided when there is room. On phones there is none, so the card gets a compact layout and sits just above the bottom dock; a ForgeBot tip then covers its top-right corner until the tip closes (TASKS BM-8).
+
+### Verification
+- Unit: `BuildMenu.spec` 5 tests; full suite 27 specs **258/258**; require sweep **99/99**; client compile 80/80.
+- Play: every type built from the UI with toast, sound and the model on the planet; limits, funds and base-full disabling; real server refusals (INSUFFICIENT_FUNDS, both LIMIT forms, INVALID_PAYLOAD, UNKNOWN_TYPE, RATE_LIMITED through the UI); building in a war zone; three layouts with no overlaps. Console clean apart from the known boot asset lines. Details in TASKS BM-7.
+
+## 2026-12-08 — Travel Home & Hub buttons
+### Where and safety
+- Studio place (Team Create). Drift check first: all 201 scripts matched the last commit. Saved as **version 256**. **Nothing was published.**
+- New: `TravelConfig`, `TravelService`, `TravelButtonsPanel` (HUD widget), `Travel.spec`.
+- Changed (additive): `NetConfig` (one rate limit), `Main` (ORDER), `UIController` (one init block).
+- Not touched: CharacterService, `Travel_Warp`, `Travel_Transition`, `Character_Recover`, `Action_Result`, `Fx_Play`.
+
+### Decision: a new TravelService instead of editing CharacterService
+- The brief allowed "CharacterService (or a binding in Main)". The refusal checks need RiftService and HarvestService, and both already require CharacterService, so CharacterService cannot require them back.
+- `TravelService` binds `Travel_HomeHub` on RemoteGuard and calls `CharacterService:WarpTo`, so the fade, the warp FX, the end of a visit and the end of flight all behave exactly as with a warp pad.
+
+### Decision: the server picks the destination
+- The payload is only `{ action = "home" | "hub" }`. "home" is the player's own slot from `PlanetSlotService:GetSlot` (none → `NO_PLANET`); "hub" is "station". Any destination in the payload is ignored.
+- Refused in this order: `INVALID_PAYLOAD`, `DEAD`, `IN_RIFT`, `HARVESTING`, `BUSY` (already warping, pad warps included), `COOLDOWN {retryIn}`. CharacterService codes (`NOT_READY`, …) pass through.
+- The 3 s cooldown is per player and starts only after a warp that went through. Newbies and flying players may travel; visitors may go home (not in `VISIT_BLOCKED`).
+
+### Decision: HUD placement and sound
+- Bottom-right, left of the hex dock and its Systems fan, far from the top-centre ProtectionChip. Above the jump / sprint buttons on touch tablets; one compact row on phones, because ForgeBot owns the top-right corner there.
+- TravelFX already plays Whoosh on every warp, so the panel adds a short Power_Up (volume 0.25) as the confirmation instead of a second Whoosh.
+
+### Verification
+- Unit: `Travel.spec` 6 tests; full suite 26 specs **253/253**; require sweep **98/98**; client compile 79/79.
+- Play: both buttons warp to the right place; countdown, tooltip and sounds; BUSY, COOLDOWN, INVALID_PAYLOAD, DEAD, HARVESTING and IN_RIFT from the real remote; Travel_Warp still works; three layouts. Console clean apart from the known boot asset lines. Details in TASKS TR-6.
+
+## 2026-12-07 — Base protection (newbie shield, timed protection, Robux placeholder)
+### Where and safety
+- Studio place (Team Create). Drift check first: Studio matched the last commit. Saved as **version 253**. **Nothing was published.**
+- New: `ProtectionConfig`, `ProtectionRules`, `ProtectionService`, `ProtectionPanel` (HUD chip), `Protection.spec`.
+- Changed (additive): `StructureService` / `StructureRules` (attack gate, newbie code, `PEACEFUL` → `PROTECTED`), `ProfileSchema` (one reconcile line), `MonetizationConfig` (Protection90s placeholder), `NetConfig`, `Main`, `DevCommandService`, `UIController` (one init block), `Icons` (`shield`), `StoreEntry` (toast text).
+- Not touched: EconomyService, MonetizationService, MonetizationData, every existing remote.
+
+### Decision: "Level 5 / 15" is the planet card's LV
+- The brief says planet Level 5 → 75 s and Level 15 → 90 s, but its sample code compared the planet stage, which only goes 0..4: those durations could never apply.
+- The planet card shows "LV n" (`profile.level`), so the thresholds use that. `durationForStage(view)` keeps the brief's name and reads `view.level`.
+
+### Decision: the newbie shield is separate from the timed protection
+- New stage-0 profiles get `newbieUntil = now + 600`: they cannot attack and cannot be attacked, even in a war zone.
+- The shield is not copied into `protectionUntil` (the brief's sample did that). Otherwise a newbie who reaches stage 1 after two minutes could attack at once while staying protected for eight more.
+- Reaching stage 1 ends the shield immediately; the stage change then grants the normal level protection.
+- Newbie time is wall-clock from the first join.
+
+### Decision: timers never shorten
+- Every grant is max(current end, now + duration): login (unless still a newbie or already protected), raid end (a structure of yours destroyed), level-up, stage change, Robux.
+- A 60 s raid grant can never cut a longer protection short. Offline owners count as protected.
+
+### Decision: Robux protection exists but is off
+- `Protection90s` has no product ID, so it can never be prompted or shown.
+- It is `listed = false`: it never appears in the store catalog. The HUD button only shows once an ID is set and the server confirms.
+- The purchase goes through the existing receipt handler (idempotent, saved before acknowledging); `ProductGranted` then adds 90 s.
+- This is the first paid item that affects gameplay. MonetizationConfig's fairness rule allowed cosmetics only, so the exception is written into that file and flagged for the owner (TASKS PR-10).
+
+### Verification
+- Unit: `Protection.spec` 9 tests; full suite 25 specs **247/247**; require sweep **96/96**; client compile 78/78.
+- Play: newbie shield, newbie attacker, war-zone rules, offline owners, timed protection blocking and expiring, raid-end protection, 60 / 75 / 90 s by level, a real level-up, never-shortening, the Robux no-op, a fake-marketplace purchase end to end, stage 1 ending the newbie shield, the HUD chip in all three states plus the newbie-ended toast. Console clean.
+- Details in TASKS PR-9.
+
+## 2026-12-03 (night) — Base structures & economy (CreditGenerator, MaterialExtractor, ShieldProjector)
+### Where and safety
+- Studio place (Team Create). Drift check first: all 191 scripts matched the repo. Saved as **version 249**. **Nothing was published.**
+- New: `StructureConfig`, `StructureRules`, `StructureService`, `StructureBuilder`, `Structure.spec`.
+- Changed: `ProfileSchema` (one reconcile line), `EconomyConfig` (3 reasons), `NetConfig` (one remote), `Main` (ORDER), `DevCommandService` (5 commands).
+- Not touched: FormationRegistry, PlanetVisualAdapter, PlanetVisualPublisher, the client, every existing remote.
+
+### Decision: structures are real server objects, separate from formations
+- The decorative formations stay client-rendered art. A structure is a server Model on the owner's planet slot, tagged `Structure`, with `HP`, `OwnerUserId` and other attributes, so every player sees the same thing and the server can damage it.
+- MVP visuals are simple parts (PF_Assets.Models only holds formation art: trees, crystals, a volcano), with a label showing the owner, HP or "under construction".
+- Saved as a direction in the planet's station-relative frame (the frame the formation site plan uses), so the layout follows the player to whichever slot they get. A saved site that is not clear on the new slot moves to the nearest clear one.
+
+### Decision: placement
+- Only on the player's own home slot. Kept clear: return pad, spawn, harvester and the walking corridor (the formation renderer's exclusion zones), other structures, and PlanetBuilder's boulders and craters (raycasts).
+- Without a position the structure goes in front of the player, or to a default spot on the far side from the station, then to the nearest clear site. The `Structure_Build` remote also accepts an exact surface position for a future Build UI.
+
+### Decision: generation and the inflation cap
+- Every second, built structures of online owners add their output to their own store. Every 30 s the whole units go to the owner in one economy transaction (`StructureIncome`).
+- Not every second: each Credits transaction is also an analytics economy event and a client snapshot push.
+- Per player: 8 structures at most (4 generators, 4 extractors, 1 shield) and an output cap of 1.5 Credits/s and 0.3 materials/s. Four generators make 2.0/s raw and are scaled to 1.5/s.
+- No offline generation: structures exist only while the owner is online.
+
+### Decision: destruction is PvP-only and off by default
+- Others may damage a structure only in a war zone or when its owner has no active protection. Neither exists yet: home planets are peaceful by default.
+- `SetWarZone` (dev command `warzone`) and `SetProtectionProvider` are the hooks for raids and the Protection feature. Owners never damage their own structures.
+- At 0 HP the structure leaves the owner's save and the destroyer gets 30 % of its Credit cost plus everything stored in it (≤ 30 s of output). Destroying is never worth more than building.
+- There is no attack remote yet: raids will add the weapon and its range checks. Damage is a server API plus a dev command.
+
+### Verification
+- Unit: `Structure.spec` 9 tests; full suite 24 specs **238/238**; require sweep **93/93**; client compile 77/77.
+- Play: build costs, construction, 30 s deposits (+15 Credits per generator, +3 materials per extractor), the rate cap, all limits, placement clearances, peaceful / war-zone / own-structure rules, destruction rewards (+127 and +180 Credits + 3 materials), profile removal, save, JSON round trip + rebuild, client replication, the remote's codes, console clean.
+- Found and fixed in Play: 3 × 0.1 in floating point is above 0.3, so three extractors were scaled by the cap. The cap now has a 1e-9 margin.
+- Not testable here: a real leave / rejoin (the Studio mock store lasts one Play session) and a visual check (the screen capture returns only the UI). See TASKS ST-9 / ST-10.
+
+## 2026-12-03 (evening) — Camera-relative flight, boost meter recharges after the cooldown
+### Where and safety
+- Studio place (Team Create). Drift check first: all 191 scripts matched the repo. Saved as **version 246**. **Nothing was published.**
+- The repo folder on disk had a newer local edit of the client `FlightController` that was never in Studio (an attempt at this brief). Its `ref.UpVector = sample.up` line fails in Luau (CFrame fields are read-only), so it would have broken flight in every gravity field. It is superseded here and kept as `Claude outputs/FlightController.client.local-edit-2026-12-03.luau`.
+- Changed: `FlightConfig`, server and client `FlightController`, `FlightHud`, `Flight.spec`. `FlightFX`, `GravityController`, `CameraController` and `PlanetBuilder` are untouched; no remote was added or removed.
+
+### Why: the character did not face where the player looked
+- Measured in the owner's Play session: body·camera look was 0.23–0.5, and the flight direction was as far as 77° off the camera look.
+- Two causes. The body only followed the view yaw (no pitch). The camera aimed at a point in front of the character from a trailing position, so the screen centre was not the direction W flies.
+
+### Decision: the camera look is the flight direction
+- The camera aim is now exactly the flight view; only its position trails behind with smoothing. W flies to the screen centre.
+- The body turns smoothly to face that look: yaw and pitch, pitch clamped to ±75° (`BODY_PITCH_MAX`) so it never flips. The speed / acceleration lean is added on top.
+- The flight "up" still follows the nearest gravity, only to keep the horizon level. Right-drag, touch drag and the right stick turn the camera and the flight view together.
+- Yaw and pitch are measured in that gravity-aligned flight frame, not in world space, so they stay correct anywhere on a round planet.
+
+### Found in Play: take-off flew back into the ground
+- The walking camera looks ~20° down at the character. With W following the camera look, F then W dived straight back down and auto-landed in under a second.
+- On take-off a view below the horizon now eases up to level (60°/s, at most 1.2 s), unless the player turns the camera first. A view above the horizon is kept.
+
+### Decision: the cooldown also pauses the recharge (owner brief)
+- The brief says `BOOST_COOLDOWN = 6 -- seconds after boost ends before meter recharges`. So after a boost the meter now waits 6 s, then recharges at 0.2/s. Earlier it recharged at once.
+- A full cycle is ~14 s: 3 s boost, 6 s pause, 5 s recharge. Still unlimited; no fuel. Set `BOOST_REGEN_DELAY = 0` to go back to the 9 s cycle.
+- A boost now needs 20 % meter (`BOOST_MIN_METER`, ~0.6 s of boost). Without it, the first tap after the cooldown would start a 1 % boost and a new 6 s cooldown. The brief only says "meter > 0", so this is flagged for the owner (TASKS FC-9).
+- HUD status shows "COOLDOWN 5s", then "BOOST CHARGING" below 20 %, then "BOOST READY [Shift]".
+
+### Contract (v2.10, unpublished)
+- The fly reply stats use the brief's names: `boostMeterMax`, `boostMeterDrain`, `boostMeterRegen` (were `meterDrain` / `meterRegen`), plus `boostRegenDelay`. Boost replies and meter data carry `regenAt`.
+- Client and server changed together and v2.9 was never published. Logged as v2.10 pending the owner's confirmation (TASKS FC-12).
+
+### Verification
+- Unit: `Flight.spec` 12 tests; full suite 23 specs **229/229**; require sweep **89/89**; client compile 77/77.
+- Play (Studio test inputs through the real controller):
+  - hovering with four different looks: body·camera look 1.000;
+  - W at pitch +25° and −20°: velocity·camera look 1.000;
+  - boost 109.8 studs/s; meter held at 1 % for the 6 s cooldown, then recharged;
+  - landing (auto, F guided, out of range), death and respawn, server replies;
+  - console: no script errors.
+- Details in TASKS FC-7 / FC-8.
+
+## 2026-12-03 — Flight restored with an astronaut EVA tune (replaces the Jetpack)
+### Where and safety
+- Studio place (Team Create). Studio was in Play mode when the session started; it was stopped to edit. Saved as **version 244**. **Nothing was published.**
+- Drift check first:
+  - Server, shared and test scripts matched the repo.
+  - 28 client UI / harvest scripts had collaborator edits (the Galactic / HYPERNOVA UI work, including new `Presenter`, `Kit.Instruments` and `Kit.HoloPlanet`).
+  - Two of them were in the flight path. `JetpackHud`: their change (touch button hidden while a panel is open) is carried into `FlightHud`. `UIController`: edited on top of their version.
+  - All collaborator files were pulled into the repo at the end.
+- `GravityController` and `PlanetBuilder` are untouched.
+
+### Decision (owner brief): back to the Flight architecture, no fuel
+The owner called the Jetpack overcomplicated and did not want fuel.
+- The v216 Flight modules come back: `FlightConfig`, server and client `FlightController`, `FlightHud`, `Flight_Toggle` `fly` / `walk` / `boost`, `PF_Flying`.
+- Tuned to the brief: 45 studs/s cruise, 110 boost, acceleration 80, brake 130, vertical 0.7, take-off 15, lean 45°.
+- The Jetpack modules are removed from the place.
+- Kept from the Jetpack work:
+  - the flame visuals (`FlightFX`);
+  - the guided F descent that works from anywhere in a planet field (fast high up, slow final approach). The v216 version only reached 60 studs down.
+
+### Decision: boost meter instead of fuel
+- A normalised meter (0–1) drains 0.33/s while boosting and recharges 0.2/s otherwise. It recharges in flight and on foot.
+- Boost needs meter > 0 and lasts 3 s or until the meter is empty; the cooldown is 6 s after it ends.
+- With the brief's numbers, a full boost ends at ~1 % and the meter is full again before the cooldown ends. In practice that is a 3 s boost every 9 s, forever. A simulated 2 minutes of boosting is in the tests.
+- `BOOST_RECHARGE_RATE` (1) and `BOOST_METER_REGEN` (0.2/s) both appear in the brief, with overlapping meanings. The rate is treated as a multiplier on the regen (pets / upgrades can raise it), so the regen stays 0.2/s.
+- The server owns the meter: boost reply data plus `PF_FlightBoost`, refreshed 4×/s while it changes. The client predicts it with the same pure function, so the HUD bar is smooth.
+- HUD: white ≥ 30 %, yellow below, red ≤ 5 %. Red covers the end of a full boost, because the meter never reaches exactly 0 then.
+
+### Movement: velocity constraint with limited force
+- The brief asks for LinearVelocity + AlignOrientation, not direct velocity setting.
+- The LinearVelocity target ramps towards the wished velocity at 80 studs/s² (and at 130 when slowing), so speed never snaps.
+- `MaxForce` is limited to mass × (gravity + 1.6 × BRAKE) instead of v216's very stiff value, so collisions push back physically.
+- The body turns smoothly to the camera yaw and leans:
+  - pitch with speed (full 45° at boost speed);
+  - an extra kick while accelerating, and back while braking;
+  - roll into strafes.
+- F in deep space now drops to walk mode, as the brief asks. v216 refused it. CharacterService's recovery then brings the player back.
+
+### Bug found and fixed in Play
+- The server only republished the meter on changes of 0.005+, so the attribute stuck at 0.998 and never reached 1.
+- The bounds (exactly 1 and 0) are now always published. Re-tested: `PF_FlightBoost` returns to exactly 1.
+
+### Verified
+- `Flight.spec` (11). Full suite: 23 specs, 228/228. Require sweep 89/89; client compile 77/77.
+- Play: every DoD item (TASKS FT-8). Console: no new errors.
+
+### Not covered
+- How it feels in a person's hands (FT-9).
+- Server-side movement validation before raids (FT-10).
+- A second real player's flames (FT-11).
+- The contract version question (FT-12).
+- Recovery while flying (FT-13).
+- Frame lag around planets (FT-14).
+
+## 2026-12-02 (night) — Astronaut Jetpack (replaces the Flight System)
+### Where and safety
+- Studio place (Team Create). Saved as **version 225**. **Nothing was published.**
+- Drift check first: 180 of 187 scripts matched the repo. Seven UI scripts were being edited by a collaborator during the session (`Hud`, `Kit.Theme`, `Kit.Components`, `Panels.DnaPanel`, `Panels.CodexPanel`, `Panels.QuestPanel`, `HarvestHUD`). They were not touched, and the jetpack HUD only uses the Theme / Components APIs that were confirmed to still exist. Those seven were pulled into the repo at the end, as they were at that moment.
+- All pushes were hash-guarded. `GravityController` and `PlanetBuilder` are still untouched; the jetpack uses GravityController's public `detach` / `attach` / `resetFacing`.
+
+### Decision (ADR, Accepted by the brief): forces and torque only
+The free-flight controller set a target velocity (LinearVelocity). The jetpack never sets velocity while flying. It uses:
+- **four thruster VectorForces** in the body frame: main (W), reverse (S), strafe (A / D) and vertical (Space / Ctrl);
+- **one world-space stabiliser VectorForce**, which cancels `Workspace.Gravity`, applies the planet / station field, carries the weight (hover) and holds altitude when there is no vertical input, adds drag (`DAMPING`) inside fields, and applies the soft speed limit and ceiling. Deep space has no gravity, hover or drag, so motion there is pure inertia;
+- **an AlignOrientation** that turns the body towards the view at most `TURN_RATE` (200°/s), with lean. Thrust follows the body, so you must turn before you can push somewhere new.
+
+The only direct velocity write left is zeroing it when the character is placed on the ground at landing (walk mode resumes).
+
+### Decision: the fuel loop
+- Thrust drains fuel at 7/s at full thrust (×2 boosting). The hover drains 1.5/s in a gravity field. Coasting in deep space is free.
+- Fuel refills **only with the jetpack off** (12/s on foot). That is the "land and refuel" loop: hovering forever is impossible.
+- Out of fuel, the thrusters stop and the hover carries 97 % of the weight, giving a slow fall that ends in an auto-landing.
+- Out of fuel in deep space there is no way to steer, so after 3 s the jetpack switches off and CharacterService's normal deep-space recovery brings the player back.
+- The server mirrors the rule: the client reports its predicted fuel on equip, every 2 s, on boost and on unequip. The server clamps it to its own estimate, which never rises while equipped. A client can report less fuel, never more. Boost needs 15 fuel and equipping needs 8.
+
+### What changed (INTERFACES §16 v2.8)
+- **New:** shared `Config/JetpackConfig`, server `Services/JetpackService`, client `Controllers/JetpackController`, `Controllers/JetpackFX`, `UI/JetpackHud`, tests `Jetpack.spec` (14).
+- **Removed from the place:** `Config/FlightConfig`, server `Services/FlightController`, client `Controllers/FlightController`, `UI/FlightHud`, `Flight.spec`.
+- **Kept:** the `Flight_Toggle` remote name, now with actions `equip` / `unequip` / `boost` / `sync` and rate 6 / 1.5. `PF_Flying` → `PF_Jetpack`, plus `PF_JetpackFuel` and `PF_JetpackBoostUntil`. `Travel_Warp`, `Travel_Transition`, `Character_Recover`, `Action_Result` and `Fx_Play` are unchanged and were exercised in Play.
+- **CharacterService** skips deep-space recovery and warp pads for `PF_Jetpack`, as it did for `PF_Flying`.
+- **F (guided landing) reaches 320 studs down.** The first build kept the Flight System's 60 studs. In Play, F from 87 studs dropped the player into a fall. F now always does a guided descent anywhere inside a planet field: up to 45 studs/s high up, 14 studs/s on the final approach.
+
+### Verified
+- `Jetpack.spec` (14). Full suite: 23 specs, 231/231. Require sweep 89/89; client compile 74/74.
+- Play: all DoD items (see TASKS JP-8). Screenshots show the hover with the fuel panel and boost flight with the flame trail.
+- Console: no new errors.
+
+### Not covered
+- How it feels in a person's hands (JP-9).
+- Server-side movement validation (JP-10).
+- Other players' flames with a second real player (JP-11).
+- Contract version question (JP-12).
+- `Character_Recover` while equipped (JP-13).
+
+## 2026-12-02 (evening) — Flight System
+### Where and safety
+- Studio place (Team Create; BortzPortami in the session; Studio was in Edit mode, not Play as the brief said). Saved as **version 216**. **Nothing was published.**
+- Drift check first: all 182 scripts matched the repo. All pushes were hash-guarded; at the end all 187 scripts in the place are byte-exact with the repo.
+- As required, `GravityController` and `PlanetBuilder` were not touched. Flight uses GravityController's public `detach` / `attach` / `resetFacing` instead.
+
+### What was added (INTERFACES §16, contract v2.7 additive)
+- **`FlightConfig`** (shared): `BASE_SPEED` 60, `BOOST_SPEED` 120 (2×), `BOOST_DURATION` 3 s, `BOOST_COOLDOWN` 10 s (counted from the end of the boost), `ACCELERATION` 90, `BRAKE` 140, `LAND_DISTANCE` 6, `MAX_ALTITUDE` 700 (soft ceiling above the nearest planet or THE FORGE), plus camera settings. The movement and validation rules live here as pure functions, so the client, the server and the tests share them.
+- **Pets later:** a modifier hook (`speedMul`, `boostMul`, `boostDurationAdd`, `cooldownMul`, clamped) through `FlightController:AddModifierProvider`.
+- **`Flight_Toggle`** (new remote) and **server `FlightController`**:
+  - It validates take-off (alive, not in a rift, not harvesting, not warping, 1 s cooldown) and boost (flying only, cooldown).
+  - It sets the replicated `PF_Flying` attribute and ends flight on respawn, warp or rift.
+  - Harvesting and starting expeditions answer `FLYING` while airborne, through a new `RemoteGuard.addGate` (several gates can now coexist).
+- **`CharacterService`:** skips its deep-space recovery and warp-pad triggers for flying players. Before, a flyer would have been teleported home after 2.5 s between planets.
+- **Client `FlightController`:**
+  - **F** (or DPadDown) toggles. Movement is free 3D relative to the view, pitch included. Space / Ctrl go up / down; Shift boosts (touch: SPRINT).
+  - The body leans into fast flight. Only the root collides, so planets and structures still block it.
+  - **Landing:** automatic when descending onto ground within `LAND_DISTANCE`; F gives a guided descent. Either way the character is placed upright on the surface normal and walking resumes.
+  - **Camera:** a smoothed chase camera with occlusion and a boost FOV kick.
+- **`FlightHud`:** a status pill ("FLYING · BOOST READY [Shift] · LAND [F]", boost time left, cooldown), a touch FLY / LAND button above SPRINT, and a one-time "press F to fly" hint.
+
+### Verified
+- `Flight.spec` (9, new). Full suite: 23 specs, 226/226. Compile 187/187; require sweep 89/89.
+- Play (Studio test inputs through the real client controller):
+  - take-off: GravityController's movers gone, flight movers on, rose to ~19 studs;
+  - 60 studs/s exactly along a pitched view direction, with the camera behind the character (screenshot);
+  - boost 120 studs/s for 3 s, then 60; a second boost was refused for 10 s, and the pill counted down;
+  - Harvest_Enter while flying answered `FLYING`;
+  - hovering 5 s in deep space with no recovery; F there was refused;
+  - auto-landing from 40 studs in 1.05 s (upright, altitude 3.0, walking at 23 studs/s afterwards); F landing from 33 studs in 0.93 s;
+  - a warp while flying ended flight and walking resumed.
+- **Bug found and fixed in Play:** the first ceiling version added its pull every frame, so a player above it was dragged down hundreds of studs. It is now a velocity cap, so it can't build up (regression test added). Re-tested: climbing from 794 drifted back to ~716.
+- Console: no new errors. The `81504106 … not found` lines seen in some runs are the Studio player's own avatar hat texture (`Hat1.Handle.TextureID`), not game content.
+- **Not covered:** how it feels in a person's hands on keyboard, gamepad and phone (TASKS FL-8), and server-side movement validation for future raids (FL-9).
+
+## 2026-12-02 — Friend Planet Visits
+### Where and safety
+- Studio place (Team Create; BortzPortami in the session). Saved as **version 214**. **Nothing was published.**
+- **Drift check first:** since yesterday, other work had changed 3 scripts in the place ("Meteor Models 3.0": `MeteorVisuals`, `UI/Kit/Theme`, new `tests/MeteorModels.spec`). They were pulled byte-exact into the repo. Every push was guarded by base hashes; at the end all 182 scripts in the place are byte-exact with the repo.
+
+### Owner decision
+- Visits are **fully read-only**, so yesterday's co-op harvesting is switched off (`HarvestConfig.COOP.ENABLED = false`). Only a planet's owner operates its harvester. The shared-stream code and its tests stay behind the core option `coop = true`.
+
+### What was added (INTERFACES §15, contract v2.6 additive)
+- **`Planet_Visit`** (new remote) — `{targetUserId}` or `{targetSlot}` to visit, `{action = "return"}` to go back. The server checks (pure `VisitRules`): not your own planet, host online with an active planet, friends or same server, you're not in a rift / harvesting / mid-warp, the host is on their own planet (not in a rift, at the station or an event), you're not already there, and 60 s since your last visit (`retryIn` on COOLDOWN). It then warps you with `CharacterService:WarpTo(visitor, slot, ownSlot)` and returns the arrival CFrame it chose.
+  - "Friends or same server": a host can only be found if they're on this server, so the friend check (`IsFriendsWith`, cached) only changes the wording ("Your friend …"). Cross-server visits would need a teleport and are not part of this.
+- **Read-only:** a new `RemoteGuard.setGate` answers `VISITING` for harvesting, reactions, cosmetics, upgrades, selling, store, quests and expeditions while the player is on another player's planet (active visit or just standing there). Snapshots, reactions, travel and leaving the harvester stay allowed. `Travel_Warp` to another player's planet now answers `USE_PLANET_VISIT`, so visits always go through the rules.
+- **Return:** a "VISITING <host>'s planet · read-only" bar with a **Return** button (says "Station" when the visit started there). It returns you to your own planet if you left from it, else to the station. A visit also ends when you travel elsewhere, leave the host planet, or the host leaves (then you're sent back).
+- **Host notification:** "[Player] is visiting your planet." (or "Your friend …", plus "(n visitors now)"), throttled per visitor/host pair.
+- **Showcase:** clicking or tapping a holo planet at the station's PLANET HOLOGRAM opens that planet's showcase, which offers "Visit this planet" only when the owner is online and it isn't yours. The Social panel and Showcase visit buttons use the same rules and show friendly reasons.
+
+### Verified
+- `Visit.spec` (11, new), `CoopHarvest.spec` updated. Full suite: 22 specs, 217/217. Compile 182/182; require sweep 87/87.
+- Play, one real player with simulated hosts on slots 3/4/5 through the Studio hook:
+  - refusals: own planet, offline user, host away, rate limit, not visiting, old Travel_Warp route;
+  - a visit to slot 3 landed 0.5 studs from the server's arrival CFrame, with the visit bar showing;
+  - while visiting, Harvest_Enter / Fire, Evolution_React / Cosmetic, SellMaterial, PurchaseUpgrade, Store_Action and Quest_Action all answered `VISITING`, while the snapshot and Social_Action worked;
+  - again → ALREADY_THERE; another planet → COOLDOWN "in 36 s";
+  - a real mouse click on Return brought the player back to their own planet; a visit started at the station returned to the station;
+  - host leaving sent the visitor back home;
+  - the host toast "Your friend Test Visitor is visiting your planet." appeared (screenshot).
+- Hologram click: a click on the holo ring picked the holo planet under the cursor (the "unclaimed" toast appeared for the planets hit).
+  - Fixes made while testing: the holo planets can't be raycast (`CanQuery = false`), so picking uses their screen positions and prefers the front-most one; clicks use `ScreenPointToRay`-compatible coordinates.
+  - The ring keeps orbiting, and the only owned planet here is your own, so opening a showcase for *another* player's planet from the hologram was not driven by a click in Studio.
+- Console: no new errors from visits. The known boot-time `203785492` asset lines remain. In one of the three Play runs, three `ContentId rbxassetid://81504106 … not found` lines appeared. They did not come back when the same visit / toast / return steps were repeated, and that id is not in the repo or in any instance of the place.
+- **Needs two real players (TASKS FV-8):** a real host, their toast, the visitor seeing their planet, the Showcase Visit button for an online owner, and the "Your friend" wording for a real friend pair.
+
+## 2026-12-01 (evening) — Co-op Harvest Session
+### Where and safety
+- Studio place (Team Create; collaborators BortzPortami and CysioToSzefu were in the session). Saved as **version 205**. **Nothing was published.**
+- Drift check first: all 178 scripts in the place matched the repo. Every push was guarded by base hashes and exact anchors; the 7 touched scripts are byte-exact with the repo.
+
+### What changed (INTERFACES §14, contract v2.5 additive, no new remote)
+- **One meteor stream per planet slot** (`HarvestSessionCore`): players operating the same harvester share the stream; it is generated once (the first session hosts it) and every spec goes to every operator. A late joiner gets the live stream; if the host leaves, another operator takes it over. The first-capture tutorial stays solo.
+- **Capture removal:** the first valid capture claims the meteor for everyone; the others get `Harvest_Event {type="removed"}` and their clients fade it out. Shot verification stays per player (own aim, fireTime, charge, reload, focus) through `HarvestRules`.
+- **Rewards:** only the shooter, through `EconomyService:RewardHarvest`.
+- **Sync bonus:** `HarvestConfig.COOP_SYNC_WINDOW = 1.5` s, `COOP_SYNC_MULTIPLIER = 1.25`. When two different players capture within the window, the later capture gets ×1.25 directly and the earlier one gets the difference as a materials-only top-up (no second energy cost), with a "SYNC BONUS" notice.
+  - Decision: the spec asks for the bonus on *each* capture in the window; the earlier capture's reward is already paid when the later one happens, so it is topped up afterwards instead of being delayed.
+- **Entry:** `Harvest_Enter` uses the nearest console in reach whose planet owner is on the server (own or visited), up to 4 operators (`HARVESTER_FULL`). Visitors use the owner's planet context and leave with `owner_left` when the owner leaves.
+- **Travel:** `Travel_Warp` to another player's slot requires that owner to be on the server (`NO_OWNER`); arrival uses the existing pad logic.
+- **HUD:** a crew strip "CO-OP <names>" in the harvester panel (with "· <owner>'s planet" when visiting), "SYNC x1.25 with …" on the capture flash, and the harvester prompt is enabled on every planet whose owner is online.
+- Studio hook commands `ghost_start` / `ghost_fire` / `ghost_end` / `autofire` (Studio only) to test co-op with the single Studio player.
+
+### Verified
+- `CoopHarvest.spec` (10 tests, new). Full suite: 20 specs, 201/201. Compile: 156 modules, 0 errors. Require sweep 86/86.
+- Play, with one real player plus a simulated second operator (server-side session through the hook):
+  - same stream: shared tables, and the same ids reached the client;
+  - a capture by the peer removed the meteor from the player's client 0.17 s later;
+  - sync both ways: the player's capture right after the peer's got ×1.25 (Plasma/good: 1.6 → 2.0, "with Co-op Test Pilot"); the player's earlier capture was topped up +1 Crystal Fragments, and the client showed the notice;
+  - the crew strip was shown (screenshot) and cleared when the peer left;
+  - `Travel_Warp` to an unowned slot → `NO_OWNER`.
+- Console: no new errors from harvesting. Three `ContentId rbxassetid://203785492 … Asset type does not match` lines appear at boot, before any harvesting. No script or instance in the place references that id (searched in Edit).
+- **Not covered in Studio (needs two real players; TASKS CO-9):** a visitor entering another player's console, the `owner_left` ending, and the shooter's on-screen "SYNC x1.25" flash text, which the server result drives but which real input did not trigger here.
+
+## 2026-12-01 — Global leaderboards (OrderedDataStore)
+### Where and safety
+- Studio place (Team Create, a new Studio instance; it was in Edit mode). Saved as **version 203**. Versions 198–202 were saved by other work in the place today. **Nothing was published.**
+- **Drift check first:** 4 client visual scripts had been edited directly in the place today, marked "Project Ascension (2026-12-01)": `MeteorVisuals`, `FormationArt`, `PlanetDecorator`, `CosmeticsFX`. They were pulled byte-exact into the repo, and your computer had the older versions. The other 171 scripts matched.
+- Every push was guarded by base hashes and exact anchors. At the end, all 11 touched scripts plus the 4 pulled ones were byte-exact with the repo. Play used the mock data store and the in-memory leaderboard store; no real DataStore was touched.
+
+### What was added (Live Gameplay; INTERFACES §13, contract v2.4 additive)
+- **`LeaderboardService`** (server) with the three OrderedDataStores the spec names:
+  - `LB_PlanetStage`: highest stage ever reached. `planet.stageAt` keeps every stage reached, so a respec doesn't lower it.
+  - `LB_Reactions`: reactions discovered in the Codex, by the same rule as the Codex and the badges.
+  - `LB_Credits`: lifetime credits, the existing `stats.creditsEarned`. That already counts every positive credit change, so no new counter was needed.
+- **Environments:** the store follows the profiles. Studio uses an in-memory `MockOrderedDataStore`, so nothing is saved. The live test environment uses scope `"test"`, and production the default scope, so test entries never mix with production. The board names stay exactly as specified.
+- **Writes** use server values only and happen after committed changes: stage-up, reaction discovery, economy commit and session end (`ProfileReleasing`).
+  - A sweep every 5 s writes an entry only when its value grew, at most once per minute per player per board. Credits are written at most every 5 minutes while online, then once more after the player leaves. Nothing is written per harvest shot.
+  - `UpdateAsync` never lowers an entry. The request budget is checked first, and a failed write is retried at the next interval.
+  - `profile.leaderboard` (additive, no schema bump) remembers what was confirmed, so a rejoin doesn't rewrite unchanged entries.
+- **Reads:** each board is read once a minute per server (top 100 in one page) and shared by every request.
+  - Players in the same server are merged in with their live values. Ranks are competition ranks (ties share a rank). The own rank is exact inside the top 100.
+  - If the store is unavailable, the last good list (or this server's players) is served and the problem is logged once. The player never sees an error.
+- **Remotes:** `LB_Request` (rate limit 3 burst / 1 per 2 s) and `LB_Response`, carrying the top 10 with names, values and ranks, the player's own row, and the source. Existing remotes are unchanged.
+- **`LeaderboardPanel`:**
+  - tabs Planet Stage | Reactions | Credits, with gold, silver and bronze for the top three;
+  - your row highlighted with "YOU", plus a "Your rank" card;
+  - "Studio test data · not saved" or "Offline · last known" when that applies;
+  - it requests data only when opened or when you switch tabs, and never polls.
+- **Access:** the dock button "Ranks" (new podium icon), hotkey **G**, and a "View leaderboards" prompt at THE FORGE's Planet Registry board.
+  - Panels are built on first open, so `UIController` now runs an optional `init()` per panel at registration. Without it, the prompt would only have appeared after the panel had been opened once; the Play test caught this.
+- **Fix found in Play:** when five players tie at a rank just past row 10, the viewer is now shown first in their tie group (`LeaderboardConfig.topFor`). Before, the card said "#8 · in the top 10" with no highlighted row.
+
+### Tests (Studio, the Team Create place)
+- Compile: 180 scripts, 0 errors. Require sweep in a running server: **86/86** (83 + LeaderboardConfig, MockOrderedDataStore, LeaderboardService).
+- Specs: **181/181** across 19 specs. New `Leaderboard.spec` (5): the exact store names and limits; values (respec, junk); competition ranks, live merge and own rank; write gating and entry keys; the mock store, schema and JSON.
+- Play, mock store:
+  - two real reactions → one coalesced write per board, and `profile.leaderboard` updated;
+  - more progress within the minute waited and was written after it; credits waited 5 minutes; an unchanged flush wrote nothing;
+  - session end wrote the grown credits right away;
+  - with 12 seeded players, each board returned its top 10 with names and ranks, and the own rank was #8 / #11 / #11;
+  - a second request within the minute did no store read;
+  - an injected store failure gave the stale list; with no cache and the store down, the in-server players were shown, and it recovered after 15 s;
+  - the 4th rapid request got RATE_LIMITED and an invalid key INVALID_PAYLOAD;
+  - the tied viewer is shown in their group; the dock button and the hub prompt (E at the Planet Registry) open the panel.
+- Console: no new errors. The only warnings were the deliberately injected store failures and the rate-limit rejection, plus the known `ContentId 203785492` line.
+
+### Pending
+- One live check in the private test experience with real OrderedDataStores (TASKS LB-6, with Q-7.8).
+
+## 2026-11-30 (evening) — Retention #3 Roblox badges + streak decisions confirmed
+### Where and safety
+- Studio place (Team Create; Studio was reopened, new instance). Its Play session was stopped so the scripts could be edited. Drift check first: all 172 place scripts were byte-identical to the repo. Work saved as **version 197**. **Nothing was published.**
+- Every push was guarded by base hashes and exact anchors; at the end all 11 touched scripts were byte-exact with the repo. Play used the mock data store and a **mock badge backend** (`PF_BadgeHook`), so no real badge was awarded.
+
+### Owner decisions (confirmed in the #3 prompt)
+- Kept as built: the reward values (days 2, 4–6, 8–13 included), the track cycling back to day 1 after day 14, the retroactive starter quests (there are no players yet) and the current economy (~473 credits/day, ~2,388/week).
+- **Changed: an unclaimed streak reward is now LOST at the end of its UTC day**, instead of being paid the next day.
+  - `LoginStreak.ensure` now only advances the streak and returns `changed`; QuestService no longer pays the earlier day.
+  - Missing a claim does not break the streak; missing a login does.
+  - The Quests panel shows "Today: … · expires in 3h 28m" and explains the rule. The ready toast ends with "before 00:00 UTC".
+  - `Streak.spec`: the AUTO case became LOST.
+
+### #3 Roblox badges (Live Gameplay; INTERFACES §12, contract v2.3 additive)
+- `PF_Shared/Config/BadgesConfig` lists the 7 badges from the owner's list, each with `badgeId = 0` (placeholder) and a pure `awardCondition(profile)`, or an `event` for Solar Survivor and Week Warrior.
+  - Helpers: `due`, `isConfigured`, `discoveredReactions` (the Codex rule: a discovery date, any of the 30 reactions), `isOnPlanet` and reconcile functions.
+  - A config module (not `MonetizationConfig`) so the badge list stays readable.
+- New server `AchievementService`, with no remotes, booted after QuestService and before TelemetryService. It listens to:
+  - `EvolutionService.StageChanged` → stage 1 / 3 / 4;
+  - `ReactionCompleted` → 15 discoveries;
+  - `ProfileChanged("expeditions")` → completed rift (the same `RecordExpedition` a finished rift calls);
+  - `QuestService.StreakClaimed` → Week Warrior, together with the day-7 payout (any payout at streak ≥ 7, so a missed day-7 claim is caught by the day-8 one);
+  - `WorldEventService.EventActivated("SolarStorm")` → Solar Survivor.
+  - It also re-checks everything on profile load.
+- The wiring lives in AchievementService and listens to the existing service signals. EvolutionService, ReactionEngine, RiftService, WorldEventService and LoginStreak are unchanged apart from the streak rule above. That keeps each badge rule in one place.
+- **Solar Survivor:** the storm has no damage mechanic, so "survive" = **60 s on a planet during one active storm** (`SOLAR_SURVIVOR_SECONDS`; the storm lasts 180 s). "On a planet" means:
+  - the current world is a planet slot, not THE FORGE;
+  - the player is not in a rift and is alive;
+  - the character is within 2 × planet radius of that planet's centre.
+  - The time adds up across the storm (leaving and coming back pauses it).
+- **Awarding:**
+  - `BadgeService:AwardBadge` runs in `pcall`, only for configured ids. Id 0 is a silent no-op: no call, nothing advertised.
+  - `profile.badgesAwarded[tostring(id)] = time` is written only after Roblox confirms (`AwardBadge` true or `UserHasBadgeAsync` true). String keys are used because DataStore JSON can't hold sparse numeric keys; the spec's `badgesAwarded[badgeId] = true` became that.
+  - A failed call is retried at the next check and warns once per badge.
+  - Event badges are kept in `profile.badgesEarned[key]`, so they are awarded once the owner adds the id.
+  - Checks are serialized per player.
+- Profile: two additive maps, repaired by `ProfileSchema.reconcile` (no `SCHEMA_VERSION` bump).
+- Telemetry: custom event `BadgeEarned`, with CustomField01 = badge id and CustomField02 = badge name.
+
+### Tests (Studio, the Team Create place)
+- Compile sweep: 175 scripts, 0 errors. Require sweep in a running server: **83/83** server + shared modules (81 + BadgesConfig + AchievementService).
+- Specs: **176/176** across 18 specs. New `Badges.spec` (4): config / names / reachability, conditions incl. 14 vs 15 discoveries and junk profiles, `due` (id 0 no-op, awarded guard, recreated id), planet range + schema / JSON persistence. `Streak.spec` LOST case.
+- Play, badges:
+  - placeholder ids: a real stage-up through two real reactions → **0 BadgeService calls**;
+  - test ids set → the already reached Stage 1 badge awarded on the next check, and a repeat check made no new call;
+  - stage 3 and 4 → Terraformer and Advanced World;
+  - dev `expedition` (real `RecordExpedition`) → Rift Master;
+  - 14 discoveries + a real reaction → nothing; 15 → Cosmic Collector;
+  - real day-7 claim from the client → 500 cr + Cosmic Catalyst + Devoted Orbit + Week Warrior;
+  - a real Solar Storm (Event_Dev) → timer counted on the planet, paused at THE FORGE (onPlanet false), resumed at home, badge at 60 s while active;
+  - mock failure → not recorded, one warning, retried and recorded after recovery;
+  - 8 `BadgeEarned` telemetry events;
+  - forced save → stored JSON has both maps.
+- Play, streak: the unclaimed day 3 → nothing paid at the next day (credits unchanged), the day-4 claim paid only 140, and a second claim got ALREADY_CLAIMED. The panel screenshot shows the expiry countdown.
+- Console: no new errors or warnings. Only lines from the test scaffolding itself (one query typo, and the deliberately induced mock-failure warning) plus the known `ContentId 203785492` messages.
+
+### Pending (owner)
+- Create the 7 badges on Creator Hub and send the ids (TASKS BA-5). Until then nothing is awarded and nothing is shown.
+- After that, check one real award in a live private test server (BA-6); Studio can't award real badges reliably.
+
+## 2026-11-30 — Retention #1 Daily login streak + #2 Quest rewards & visibility
+### Where and safety
+- Worked in the Team Create place open in Studio (owner instruction 2026-11-27). Checkpoint before any change: **version 190**; work saved as **version 194**, then **195** (telemetry label fix). **Nothing was published.**
+- Drift check first: 9 place scripts were newer than the repo and were pulled byte-exact (`SkyActivator`, `SpaceBackdrop`, `EventFx`, `HarvestController`, `HarvestFX`, client `Main`, new `PlanetImpostors`, new `SpaceSkyConfig`, new `SpaceSky.spec`). The 13 scripts this change edits were identical to the repo before editing.
+- Every push was guarded by the base hash and exact anchors and checked against the repo file hash afterwards; at the end all 24 touched scripts were byte-exact with the repo. Play sessions used the mock store (`persistent=false`); no DataStore was read or written. Temporary test harness scripts existed only inside Play sessions.
+
+### #1 Daily login streak (Live Gameplay; INTERFACES §11.1)
+- New pure `PF_Shared/Quests/LoginStreak` (no clock, no Instances). A login day is a UTC day, the same clock as the daily quests. On the first sight of a new day (join, or the existing 30 s rollover check while online) the streak advances: next day → `n + 1`, any gap → `n = 1`, never backwards (a lagging clock changes nothing).
+- Claim once per day via `Quest_Action {action = "streak"}`. No new remote, so the protected remotes are untouched. QuestService grants credits + items in one `EconomyService:Transact` (new reason `Streak`, overflow clamp) and undoes the claim if the grant fails. The client only sends the intent.
+- Rewards follow the owner's spec: day 1 100 cr · day 3 200 cr + 1 Frost Seed · day 7 500 cr + 1 Cosmic Catalyst + cosmetic **Devoted Orbit** · day 14 1000 cr + rare cosmetic **Starlit Mantle**. Two new `ItemCatalog` cosmetics; they are equippable, not premium, and rendered by the existing generic CosmeticsFX path. The days in between are modest credits (120–240), plus Ember Core on day 10 and Ion Spark on day 13. The full 14 days pay 3,620 credits (≈ 259/day).
+- **After day 14 the reward track cycles** back to day 1 while the streak number keeps counting (best streak is kept). A cosmetic the player already owns pays +300 credits instead.
+- An unclaimed day's reward is **paid automatically** when the next login day starts, like the quests ("nothing is lost").
+- Persisted as `profile.login = {v, d, n, c, best, total}`. It is additive and repaired by `ProfileSchema.reconcile` → `LoginStreak.reconcile`. **No `SCHEMA_VERSION` bump**: a bump would make older servers refuse these saves as FUTURE_SCHEMA. New and old profiles get the default section.
+- UI (Quests panel, dock "Quests", hotkey Y) has a streak card on top:
+  - streak length and BEST N DAYS;
+  - the 14-day track, with today's tile in gold, past days in cyan and gold borders on the day 3 / 7 / 14 milestones; tooltips show each day's reward;
+  - "Today: …" reward text, and a Claim button that shows "Claimed" plus the time to the next reward.
+- Toasts and badge: `QuestNotifier` shows one "Daily reward ready: N-day streak (reward day X of 14) — claim it in Quests (Y)" toast per streak day. The dock badge adds +1 while the streak reward is unclaimed.
+- The old display-only quest streak (consecutive days with a claimed daily) is still computed and saved but no longer shown; the login streak replaces it in the UI.
+- Roblox **badge** progress for day 7 is not wired yet: it belongs to feature #3 / L-8.6 (the owner creates the badges on Creator Hub first). The hook is ready: `QuestService.StreakClaimed(player, trackDay, streak, auto)`.
+
+### #2 Quest rewards & visibility (Live Gameplay; INTERFACES §11)
+- What already existed: claim granted credits + XP, auto-grant at rollover, completion toasts and a dock badge. Added:
+  - **6 daily + 6 weekly** quests per period (was 3 + 3), still picked by the deterministic `QuestRules.pick(userId, kind, idx, level)`. The pools grew to 9 daily and 10 weekly with new metrics, so picks still vary day to day and a level-1 player (no rift quests) still gets 6.
+  - New metrics, server-fed only:
+    - `matter` (matter collected per capture) and `rare` (uncommon-or-rarer captures), both from `HarvestService.CaptureCompleted`;
+    - `stage` (planet stage-ups, `EvolutionService.StageChanged`);
+    - `hub` (trips to THE FORGE, new `CharacterService.Warped` signal fired after a successful `WarpTo`; warps home don't count).
+  - Item rewards: quests may carry `materials` / `catalysts`. W_Matter pays a Frost Seed, W_Rare a Cosmic Catalyst, the starter quests as below. Credits and items are granted in one transaction; the claim response and toast now list the items.
+  - **Starter quests** (period `"once"`, never reset), each with a starter reward:
+    - First capture: 100 cr / 25 XP
+    - First reaction: 150 cr / 30 XP + Frost Seed
+    - First stage-up: 300 cr / 50 XP + Cosmic Catalyst
+    - First rift: 300 cr / 60 XP + Cosmic Catalyst
+
+    They are seeded from what the profile already did, so existing players can claim the ones they have already earned. Claimed starter cards hide in the panel.
+  - Panel: Starter goals, Daily and Weekly sections, reward text with items, a quests-completed counter, and a note that unclaimed rewards are paid at the reset.
+- `earn` no longer counts streak credits, just as it already skipped quest credits.
+- Telemetry: streak credits are logged as economy source type TimedReward (like `Quest`), and starter-quest claims as `QuestClaimed "Starter - <id>"` (they would otherwise have shown as "Weekly").
+- Economy impact (if a player does everything): daily quests ≈ 250 → ≈ 473 credits/day, weekly ≈ 1,250 → ≈ 2,388/week, plus the streak at ≈ 259/day and 850 one-time starter credits. Everything is in `QuestConfig` / `LoginStreak.REWARDS` and can be tuned.
+
+### Contract v2.2 (additive; INTERFACES §1, §2.1, §3.3, §4, §5, §11, §11.1)
+`Quest_Action` `action = "streak"` and `period = "once"`; optional `materials` / `catalysts` in claim data and quest views; snapshot `login`; persisted `profile.login` and `quests.once`; reason `Streak`; signals `CharacterService.Warped` and `QuestService.StreakClaimed`. No new remote, nothing renamed or removed. `Travel_Warp`, `Travel_Transition`, `Character_Recover`, `Action_Result`, `Fx_Play`, `Evolution_React`, `Evolution_Commit`, `Harvest_Event` and `Economy_PurchaseUpgrade` are unchanged.
+
+### Tests (Studio, the Team Create place)
+- Compile sweep: 172 scripts, 0 errors. Require sweep in a running server: **81/81** server + shared modules.
+- Specs: **172/172** across 17 specs. New `Streak.spec` (6): config / owner values / catalog ids / Streak reason, advance / same day / gap / never backwards, claim once and unclaim, auto-pay, cycle, view and persistence (new, old and corrupt profiles). `Quests.spec` +2 (starter quests, new metrics and 6 + 6 picks).
+- Play (mock store):
+  - streak 1 on join, then claim +100 and ALREADY_CLAIMED on a second claim;
+  - simulated next day → streak 2 and claim +120;
+  - day 3 left unclaimed → auto-paid 200 + Frost Seed the next day;
+  - gap → day 4 auto-paid (+140) and reset to 1;
+  - day 7 → 500 + Cosmic Catalyst + Devoted Orbit, which equips;
+  - day 21 (track day 7 again) → duplicate, 800 credits;
+  - day 14 → Starlit Mantle, equipped;
+  - forced save → stored JSON → reconcile keeps `login`, `quests.once`, cosmetics and credits.
+- Play, quests:
+  - a real warp to THE FORGE counts `hub` (the warp home doesn't);
+  - an uncommon capture feeds capture / matter / rare; a stage-up completes the starter quest;
+  - claims grant credits + XP + Cosmic Catalyst; NOT_COMPLETE, ALREADY_CLAIMED and RATE_LIMITED codes are correct.
+- UI checked in screenshots: streak card states (claimable / claimed), the track, starter / daily / weekly cards, claim buttons, item toast, badge counts and the join toast.
+- Console: no new errors or warnings (only the pre-existing `ContentId 203785492` messages; other lines came from the test scaffolding itself).
+
+### Decisions for the owner (Pending-human, see TASKS RE-5)
+1. Reward values for the days the spec left open (2, 4–6, 8–13).
+2. Cycle vs. stay at max after day 14: chose **cycle the track, keep counting the streak**.
+3. Auto-pay a forgotten day's reward at the next login day (vs. losing it).
+4. Day 7 / 14 cosmetics are new catalog items; the Roblox badge comes with #3.
+5. Starter quests are credited retroactively for existing players.
+6. Daily / weekly quest income roughly doubles with 6 + 6.
+7. The old "quest streak" text is replaced by the login streak in the UI.
+
+## 2026-11-27 — Planet-first spawn + THE FORGE as a spaceship social hub
+### Where and safety
+- Owner instruction (2026-11-27): work happens in the place open in Studio (Team Create, placeId 79132282456701), no longer in the local file. Checkpoint saved as **version 180** before any change; work saved as **version 183**. **Nothing was published.**
+- Before editing, all 163 place scripts were hashed against the repo. The 8 scripts this change touches were identical to the repo. 7 others had changed in the place (marked "P0 2026-11-27", another session): `SpaceBackdrop`, `HarvestHUD`, `Hud`, `SprintButton`, `UIRoot`, `SurfaceSkin`, `EventHud`. They were pulled byte-exact into the repo, which now mirrors the place (167 scripts). The 2026-11-24 local-file versions are kept in `Claude outputs/superseded-2026-11-24/`.
+- Every push was guarded: exact anchors or a base hash, and the final source hash compared with the repo file. Play sessions used the mock store (`persistent=false`); no DataStore was read or written.
+
+### Spawn (Developer A, CharacterService / PlanetBuilder)
+- Join, death and `Character_Recover` "respawn" load the character at **home**: the player's own planet (`PlanetSlotService:GetSlot`, required lazily because it boots after CharacterService); THE FORGE hub only without a slot. The first spawn waits ≤ 5 s for the slot (ProfileService assigns it on join, normally within 1–2 frames).
+- `Slot_n.SpawnPoint` is now a `SpawnLocation` at the same CFrame (`WorldLayout.getPlanetSpawn(slot)`, deterministic per slot). It is set as `Player.RespawnLocation` before every load and must be **Enabled**: tested in Studio, a disabled SpawnLocation is ignored as RespawnLocation (the character appeared at the hub first, then moved). Enabled, the new character appears exactly at the planet spawn (0.0 studs).
+- "recover" (and automatic deep-space / safety-floor recovery) returns to `spawnTarget` = the world the player is in (last warp destination, else home). `SpawnOverride` (rift checkpoints) still wins. New read-only `CharacterService:GetHomeTarget(player)`.
+- Onboarding: no step decision until the character exists (prevents a "reach your planet" flash for players about to land on it).
+
+### THE FORGE → spaceship social hub (StationBuilder, HubService, HubRules, HubAmbience)
+- No Neon anywhere (455 → 0 parts): steel / gunmetal / diamond-plate deck and bridges, painted floor markings (slot-coloured guide lines, yellow safety rings), metal reactor rings, ForceField drive core and exhaust, red glass beacon. Deck, dock, pad and portal geometry and collision are unchanged, and every name other code looks up is kept (`Reactor.Core`, `Docks.Dock_n.GateBeam.Sign`, `WarpPad`, `RiftSurface`, `CosmeticShop`).
+- Hangar frame: 8 light masts between the docks (r 79.5) with warm floodlights (SpotLights, no shadows) and a 24-sided overhead truss. Station 750 parts (budget 800 kept; the first cut was 806 and the truss was trimmed), 7 PointLights + 8 SpotLights.
+- Social points: **RIFT CREW** board over the portal (who is in the hub now + the forming crew, launch countdown) and a "RIFT CREW · MEET HERE" muster ring; **PLANET REGISTRY** board + owner tags on the hologram planets; **COSMIC STORE** sign (was "Store opening soon"; the existing Open Cosmic Store prompt is unchanged); directory pylons name the hub's points.
+- `HubService` (new, server, presentation only, no remotes) writes the boards: registry on SlotAssigned / SlotReleased (+ 10 s safety refresh), crew board every 1 s. Texts and the hub volume come from the pure `PF_Shared/Hub/HubRules` (+ `Hub.spec`, 4 cases). `RiftService:GetLobbyView()` (new, read-only) feeds the crew list.
+- Lighting: global Lighting is unchanged (planets keep their night look; solar-storm events and rifts own Lighting writes). The client `HubAmbience` fades a dedicated `Lighting.PF_HubGrade` ColorCorrection in only while the camera is inside the hub: neutral-warm tint, −22 % saturation, slightly dimmer, more contrast. Reduced motion = instant switch.
+- Contract v2.1 (additive, INTERFACES §3.3 / §6 / §8 + change log): `GetHomeTarget`, SpawnLocation spawn points, `GetLobbyView`, HubService. No remote, payload or schema change.
+
+### Tests (Studio, the Team Create place)
+- Compile sweep 167 scripts / 0 errors. Require sweep of every server + shared module in a running server: **79/79** (77 + HubService + HubRules).
+- Specs **156/156** (150 + Hub.spec 4 + World.spec 2 new: hub has no Neon / boards / muster ring / masts clear of the docks; SpawnLocation at the exact spawn CFrame and clear of solid detail; plus the "slot centres above Y = 0" assert that closes A-0.1). World.spec light budget now counts every Light class (cap 16, never shadow-casting) instead of PointLights ≤ 10.
+- Play T1–T10, all passed:
+  - T1 join → own planet Slot_1, 0.50 studs from the spawn (settled), upright.
+  - T2 Travel_Warp "station" → hub spawn; hub grade on.
+  - T3 "recover" on the hub → hub spawn; T3b "recover" on the own planet → planet spawn.
+  - T4 death on the hub → respawn on the own planet after 3.4 s, first seen at the planet spawn.
+  - T5 planet pole pad → dock 1 arrival; T6 hub pad 1 → planet spawn; T7 Travel_Warp "station" then "home" → planet spawn.
+  - T8 SpawnOverride → override CFrame (RiftService hook restored).
+  - T9 no slot → hub spawn (RespawnLocation = `PF_StationSpawn`, registry row "open"); slot back → planet.
+  - T10 Expedition_Start at the muster ring → crew board "Crew forming 1/8 · launching in 7s"; leave → "Portal ready".
+  - Onboarding on join: step 2 "Capture your first meteor" + ForgeBot "Welcome home!" (no dock-pad line).
+- Console: no new errors or warnings (only the pre-existing `ContentId 203785492` message).
+- Not done: "after" screenshots — Studio's 3D viewport stopped rendering mid-session (also in Edit mode; the 2D UI still rendered); "before" shots were taken. No two-player test; mobile not re-checked.
+
+## 2026-11-24 (night) — P0 surgical hotfix: space background, harvester reticle HUD, mobile landscape
+### Safety
+- Edited and tested only in the **local place file** (`place/planet-forge.rbxl`, saved with Ctrl+S). The published place was not opened for writing; **nothing was published**.
+- Rollback checkpoint taken before any edit: `place/checkpoints/planet-forge_pre-P0-hotfix_2026-11-24.rbxl` (sha256 `3b94e1e9…196f`).
+- Collaborators: the three device scripts were byte-identical to the M0 extraction before commit (no concurrent edits).
+- Not touched: DataStore, profiles, economy, harvest cooldowns, meteor rarity, planet DNA, gravity, movement, server authority. Only three client scripts changed.
+
+### Changes
+- `src/client/Environment/SpaceBackdrop.luau`: `buildNebulae()` removed in every sky mode (the camera-locked Neon / transparent glow spheres that read as "circles"). Stars (StarCount 5000), shooting stars, gas giant, distant world, asteroid belt, dust and gameplay visuals stay. `build()` now destroys any old `Backdrop` and `Nebulae` objects first, so nothing comes back after a respawn, rejoin or environment switch. The baked skybox is not forced at night (ClockTime 20.5 still skips it). The belt layout shifts slightly because the RNG stream no longer includes the nebula draws.
+- `src/client/Harvest/HarvestHUD.luau`: the status text and reload bar are positioned every frame by `_placeStatus`: inside the device safe area (`ScreenInsets = CoreUISafeInsets` probe, 8-px margin), never over FIRE / NEXT / EXIT / the info panel. The default spot is right of the reticle. It moves left near the right edge and above near the bottom, lifts above or drops below touch buttons, and keeps its spot unless a better-ranked one wins by 12 px (no flicker). Side flips fade in over 0.12 s. The reticle position (aim point), hit detection, server validation and capture logic are unchanged (`Δaim = 0.0` at every test position).
+- `src/client/UI/Hud.luau`: in "short" layouts (canvas height < 520) the objective card goes compact (single-line title and detail; when space is tight the optional rows drop in the order header, detail, progress; title and action/discoveries footer always stay) and "Next discoveries" collapses into a `Discoveries · N` chip that opens a popover. The action dock sits between the measured thumbstick and jump-button zones (1–3 rows, scaled), so movement controls stay free. Wide layouts are unchanged.
+
+### Tests (Studio Play, local file)
+- Sky at QualityLevel 21 (the nebulae only render at high quality): circles present before, gone after, same camera directions; 0 nebula/galaxy instances; backdrop parts 267 → 197. Respawn: 1 Backdrop, 0 nebula.
+- Reticle at 1920×1080: centre, all four edges, the four corners and beside the info panel: status/bar inside the safe area and clear of buttons. Reload (`RELOADING 1.1s` + bar) at the bottom-right corner: inside and clear. 740×360 phone: right-mid, bottom-right (on FIRE), top-right, bottom-left all inside and clear.
+- First capture: `CAPTURE` after two timing misses; "Captures this session: 1". Meteor variants seen live: Ice, Magma, Iron.
+- Mobile: 844×390 and 740×360 (UI scale 0.72 and 0.9), fresh / collapsed / expanded: no overlaps except the pre-existing Jump × Sprint (TASKS H-6). At 740×360 the compact card overlaps the thumbstick's resting zone by 21 px; it is passive (`Active = false`), and a drag started there moved the character 11.9 studs. 1280×720: wide layout, no overlaps.
+- Output: no new errors or warnings (only the pre-existing `ContentId 203785492` messages).
+- Unit suite: 149/150 on the local copy. The failure is D1's first assertion `game.GameId == 10778085398`, which only holds in the published place (a local file has GameId 0); the remaining D1 assertions pass (7/7 with the two identity lines skipped). Run per spec, because the whole suite in one call outlasts the MCP timeout (Monetization alone takes 9.7 s).
+- Not done: a real phone; the reload bar at a phone resolution; 9 of the 12 meteor variants live (all 12 are covered by `MeteorV2.spec`); frame-time measurement (only part counts).
+
+## 2026-11-24 (night) — Contract v2.0 accepted (D-1…D-9 decided)
+- Project owner accepted `docs/INTERFACES_v2_PROPOSAL.md`: D-1 = (a) re-baseline; D-2…D-9 = the drafted defaults.
+- INTERFACES.md: header now `CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`; new §0 Versions; §1–4 replaced by the v2.0 text ("proposed" wording turned into decisions); §5 has a 2.0 row (breaking). §6–11 unchanged.
+- TASKS.md: M0.0f done; B-0.1…B-0.4 rescoped to the [NEW] items; B-0.5 and A-0.2 marked done (already in code); A-0.1 narrowed to one missing assert; A-0.3 dropped (D-8). The proposal and reconciliation docs are marked decided.
+
+## 2026-11-24 (evening) — M0 reconciliation + contract v2.0 proposal
+### Reconciliation (read-only, `docs/M0_RECONCILIATION.md`)
+- INTERFACES §1–4 (v1.0, "not yet implemented") no longer matches the game. The shipped protocol follows §6–11 (v1.1–v1.11): 33 domain remotes (21 C→S, 12 S→C: `Harvest_*`, `Evolution_*`, `Economy_*`, `Profile_Snapshot`…) instead of the v1.0 table, about 100 result codes instead of 13, ProfileSchema v2 (DNA, Credits, materials) instead of schema v1, lazily created remotes instead of a `Net` module.
+- M0 status: done in code — B-0.5, A-0.1, A-0.2. Partly — B-0.2 (`Signal`; validators live in `RemoteGuard`), B-0.3 (`RemoteGuard`, no `Net`), B-0.4 (`TestRunner`, no contract self-check). Missing — `Contracts/*`, `Trove`, `Seed`, `Net`. Superseded — A-0.3.
+- Suite: 150 `it` cases across 14 specs (static count; not run, the code is not synced into Studio yet, M0.0c).
+
+### Contract v2.0 proposal (`docs/INTERFACES_v2_PROPOSAL.md`, Proposed — not accepted)
+- Drafted for D-1 option (a): §1–4 re-baselined to what runs. `CONTRACT_VERSION = 2`, `SCHEMA_VERSION = 2`, `SNAPSHOT_VERSION = 1`.
+- Contents: `ProfileSnapshot`/`ActionResult`/`Handler` types; all 33 remotes with payloads, targets, producers/consumers and rates; ResultCodes in two tiers (core `OK, FAILED, RATE_LIMITED, INVALID_PAYLOAD, NOT_READY, INTERNAL_ERROR` + per-service domain codes, with the codes clients already map to text frozen); current RemoteGuard semantics; cross-boundary APIs; schema v2.
+- Proposed defaults for D-2…D-8 are marked in the text (keep `INTERNAL_ERROR`, keep per-handler readiness checks, eager `Net`, `Seed` for new code only, drop `VisualRegistry`/`IconRegistry`, move `Travel_Warp`/`Character_Recover` onto RemoteGuard).
+- Verified mechanically: remote names match `src/` both ways (33 ↔ 33); every rate in the table equals `NetConfig.RATE_LIMITS` (or its default 5 / 2). Corrections made while checking: environment names are `studio | test | production`; `Event_Dev` is bound only in Studio; no spec yet checks that every formation id has a FormationArt builder (added to the new `Contract.spec` scope).
+- INTERFACES.md itself is unchanged until both developers accept the proposal (contract-change rule).
+
 ## 2026-11-24 — M0 repo bootstrap: Rojo project + code extracted from the place
 - Source: `place/planet-forge.rbxl` (local copy, saved 2026-11-24 18:54). Read offline from the file; Studio and the published place were not touched.
 - `default.project.json` maps only the six code containers. `$ignoreUnknownInstances` is set on every service node, so Lighting, `PF_Assets`, `PF_Deprecated`, `PF_SFX`, TextChatService config etc. stay place-owned and are never deleted by a sync.

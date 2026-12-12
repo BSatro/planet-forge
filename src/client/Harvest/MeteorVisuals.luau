@@ -355,6 +355,67 @@ local function templateFor(name: string): Model?
 	return nil
 end
 
+-- Meteor Models 3.0 (Project Ascension, 2026-12-01): authored meshes DRESS the procedural kit.
+-- A template with attribute PFDress = true keeps everything that animates - the procedural builder still runs (core
+-- anchor, emitters, energy arcs, rotating rings, split halves) - then every builder part except the core and the
+-- names listed in PFKeep ("A,B"; kept rings keep rotating) is removed, the core is hidden (it stays the anchor for the light,
+-- trail, tether and emitters), and the template's MeshParts are added, scaled so the template's largest extent is
+-- spec size x PFFit (default 1). Split: template parts named Shard0..2 replace the animated halves.
+-- Without a template, or with a broken one, the procedural look is used (never a missing meteor).
+local function dress(model: Model, core: BasePart, kit: any, template: Model, s: number): boolean
+	local clone = template:Clone()
+	local pieces: { BasePart } = {}
+	for _, d in clone:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(pieces, d)
+		end
+	end
+	if #pieces == 0 then
+		clone:Destroy()
+		return false
+	end
+	-- the procedural rings are solid cylinders (they read as flat discs face-on): a dressed look keeps only the
+	-- builder parts it names in PFKeep (e.g. Stellar's light rays)
+	local keep: { [Instance]: boolean } = { [core] = true }
+	local keepNames: { [string]: boolean } = {}
+	local kn = template:GetAttribute("PFKeep")
+	if type(kn) == "string" then
+		for n in string.gmatch(kn, "[^,%s]+") do
+			keepNames[n] = true
+		end
+	end
+	for _, d in model:GetChildren() do
+		if d:IsA("BasePart") and not keep[d] and not keepNames[d.Name] then
+			d:Destroy()
+		end
+	end
+	for i = #kit.rings, 1, -1 do
+		if not keepNames[kit.rings[i].part.Name] then
+			table.remove(kit.rings, i)
+		end
+	end
+	core.Transparency = 1
+	local fit = template:GetAttribute("PFFit")
+	local _, ext = clone:GetBoundingBox()
+	clone:ScaleTo(clone:GetScale() * s * (if type(fit) == "number" then fit else 1) / math.max(ext.X, ext.Y, ext.Z, 0.01))
+	clone:PivotTo(CFrame.new()) -- template pivot = meteor centre; the procedural model is built around the origin
+	local byName: { [string]: BasePart } = {}
+	for _, p in pieces do
+		byName[p.Name] = p
+		p.Parent = model
+	end
+	clone:Destroy()
+	for i, h in kit.halves do
+		local p = byName["Shard" .. (i - 1)]
+		if p then
+			h.part = p
+			h.offset = p.CFrame.Position
+			h.rot = p.CFrame.Rotation
+		end
+	end
+	return true
+end
+
 local function build(lookKey: string, def: any, s: number, seed: number): any
 	local pool = pools[lookKey]
 	if pool and #pool > 0 then
@@ -366,7 +427,12 @@ local function build(lookKey: string, def: any, s: number, seed: number): any
 	local core: BasePart
 	local unit = 1
 	local template = templateFor(lookKey)
-	if template then
+	if template and template:GetAttribute("PFDress") == true then
+		model = Instance.new("Model")
+		core = (BUILDERS[lookKey] or buildIce)(model, s, rng, kit)
+		model.PrimaryPart = core
+		dress(model, core, kit, template, s)
+	elseif template then
 		model = template:Clone()
 		core = model.PrimaryPart :: BasePart
 		local _, ext = model:GetBoundingBox()

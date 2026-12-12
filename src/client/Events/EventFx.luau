@@ -193,6 +193,18 @@ function EventFx.running(eventId: string): any
 	return running[eventId]
 end
 
+-- Space Rebuild 2.0: the sky preset (SkyActivator) can change base Lighting values after an event effect has
+-- recorded its "originals". Rebase those records so the event restores the current base look when it ends.
+function EventFx.rebaseLighting(props: { [string]: any })
+	for _, ctx in running do
+		for k, v in props do
+			if ctx._lighting[k] ~= nil then
+				ctx._lighting[k] = v
+			end
+		end
+	end
+end
+
 -- Stats for tests / the developer strip: tracked instances + descendants of the local effect folders.
 function EventFx.stats(): any
 	local out = { running = {}, instances = 0 }

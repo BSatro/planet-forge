@@ -469,6 +469,23 @@ function RiftService:GetRun(p: Player): any
 	return id and runtimes[id] and runtimes[id].run
 end
 
+-- Read-only view for hub displays (HubService, 2026-11-27): the forming crew and the number of rifts in progress.
+function RiftService:GetLobbyView(): { names: { string }, secondsLeft: number, max: number, activeRuns: number }
+	local names = {}
+	local left = 0
+	if forming then
+		for _, p in forming.members do
+			table.insert(names, p.DisplayName)
+		end
+		left = math.max(0, forming.endsAt - now())
+	end
+	local active = 0
+	for _ in runtimes do
+		active += 1
+	end
+	return { names = names, secondsLeft = left, max = RiftConfig.MAX_PLAYERS, activeRuns = active }
+end
+
 ----------------------------------------------------------------------------------------------------
 -- per-tick processing
 local function zoneMembers(rt: RT, center: Vector3, radius: number, vertical: number): { number }

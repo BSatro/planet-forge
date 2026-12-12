@@ -148,6 +148,18 @@ end
 
 export type Handler = (Player, { [string]: any }) -> (boolean, string?, any?)
 
+-- Optional server-side gates run after the rate limit and payload checks and before the handler: returning a
+-- code refuses the request with that code. setGate = the primary gate (SocialService: read-only planet visits);
+-- addGate appends more (FlightController: walk-mode actions while flying). First code wins.
+local gate: ((Player, string) -> string?)? = nil
+local extraGates: { (Player, string) -> string? } = {}
+function RemoteGuard.setGate(fn: ((Player, string) -> string?)?)
+	gate = fn
+end
+function RemoteGuard.addGate(fn: (Player, string) -> string?)
+	table.insert(extraGates, fn)
+end
+
 function RemoteGuard.bind(name: string, handler: Handler): RemoteEvent
 	local remote = RemoteGuard.getRemote(name)
 	RemoteGuard.getRemote("Action_Result")
@@ -178,6 +190,20 @@ function RemoteGuard.bind(name: string, handler: Handler): RemoteEvent
 		if not RemoteGuard.isRequestId(requestId) then
 			logViolation(player, name, "BAD_REQUEST_ID")
 			return
+		end
+		if gate then
+			local okGate, blocked = pcall(gate :: any, player, name)
+			if okGate and type(blocked) == "string" then
+				RemoteGuard.reply(player, requestId, false, blocked)
+				return
+			end
+		end
+		for _, g in extraGates do
+			local okGate, blocked = pcall(g, player, name)
+			if okGate and type(blocked) == "string" then
+				RemoteGuard.reply(player, requestId, false, blocked)
+				return
+			end
 		end
 		local okCall, success, code, data = pcall(handler, player, payload)
 		if not okCall then

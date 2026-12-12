@@ -6,6 +6,7 @@
 --   { v = 1,
 --     day  = { p = dayIndex,  q = { { id, n = progress, c = claimedAt (0 = not claimed) }, ... } },
 --     week = { p = weekIndex, q = { ... } },
+--     once = { q = { ... } },          -- starter quests (2026-11-30): never roll over
 --     ev = { instanceId, ... }        -- recent cosmic-event instances already counted (bounded)
 --     streak = { d = dayIndex, n = consecutive days with a claimed daily quest },
 --     claimed = total quests claimed }
@@ -15,8 +16,10 @@ local QuestConfig = require(script.Parent.QuestConfig)
 
 local QuestRules = {}
 local C = QuestConfig
-local KINDS = { "day", "week" }
+local KINDS = { "day", "week" } -- periodic kinds (roll over)
+local ALL = { "day", "week", "once" } -- every kind that holds quests
 QuestRules.KINDS = KINDS
+QuestRules.ALL_KINDS = ALL
 
 local function isFinite(v: any): boolean
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -86,12 +89,14 @@ end
 function QuestRules.reconcile(raw: any): any
 	local s = if type(raw) == "table" then raw else QuestRules.new()
 	s.v = C.VERSION
-	for _, kind in KINDS do
+	for _, kind in ALL do
 		local slot = s[kind]
-		if type(slot) ~= "table" or not isFinite(slot.p) or type(slot.q) ~= "table" then
+		if type(slot) ~= "table" or (kind ~= "once" and not isFinite(slot.p)) or type(slot.q) ~= "table" then
 			s[kind] = nil
 		else
-			slot.p = math.floor(slot.p)
+			if kind ~= "once" then
+				slot.p = math.floor(slot.p)
+			end
 			local q = {}
 			for _, e in ipairs(slot.q) do
 				if type(e) == "table" and type(e.id) == "string" and #e.id <= 40 then
@@ -130,7 +135,11 @@ local function bumpStreak(s: any, dayIdx: number)
 	end -- an older day than the streak's last day never changes it
 end
 
-export type Reward = { kind: string, id: string, credits: number, xp: number }
+export type Reward = { kind: string, id: string, credits: number, xp: number, materials: { [string]: number }?, catalysts: { [string]: number }? }
+
+local function rewardOf(kind: string, id: string, d: any): Reward
+	return { kind = kind, id = id, credits = d.credits, xp = d.xp, materials = d.materials, catalysts = d.catalysts }
+end
 
 -- Brings both periods up to date (never backwards). Quests that were finished but never claimed in an expired period are marked
 -- claimed and returned so the caller grants them (nothing finished is ever lost).
@@ -153,7 +162,7 @@ function QuestRules.ensure(s: any, userId: number, now: number, level: number): 
 						if kind == "day" then
 							bumpStreak(s, slot.p)
 						end
-						table.insert(rolled, { kind = kind, id = e.id, credits = d.credits, xp = d.xp })
+						table.insert(rolled, rewardOf(kind, e.id, d))
 					end
 				end
 			end
@@ -168,14 +177,40 @@ function QuestRules.ensure(s: any, userId: number, now: number, level: number): 
 	return rolled, changed
 end
 
--- Adds progress to every open quest of `metric` in both periods. Returns ({ {kind, id} newly completed }, changed).
+-- Starter quests: adds any configured "once" quest the state does not have yet. `facts` = what the player already
+-- did before the quest existed ({ capture, reaction, stage, rift } counts from the profile), so veterans can
+-- claim them right away instead of being asked to repeat a first step. Returns changed.
+function QuestRules.ensureOnce(s: any, facts: { [string]: number }?): boolean
+	local slot = s.once
+	if type(slot) ~= "table" or type(slot.q) ~= "table" then
+		slot = { q = {} }
+		s.once = slot
+	end
+	local have = {}
+	for _, e in slot.q do
+		have[e.id] = true
+	end
+	local changed = false
+	for _, id in C.ORDER.once or {} do
+		local d = C.QUESTS[id]
+		if d and not have[id] then
+			local already = facts and facts[d.metric]
+			local n = if isFinite(already) then math.clamp(math.floor(already :: number), 0, d.target) else 0
+			table.insert(slot.q, { id = id, n = n, c = 0 })
+			changed = true
+		end
+	end
+	return changed
+end
+
+-- Adds progress to every open quest of `metric` in both periods and the starter list. Returns ({ {kind, id} newly completed }, changed).
 function QuestRules.progress(s: any, metric: string, amount: number): ({ { kind: string, id: string } }, boolean)
 	local done = {}
 	local changed = false
 	if not C.METRICS[metric] or not isFinite(amount) or amount <= 0 then
 		return done, false
 	end
-	for _, kind in KINDS do
+	for _, kind in ALL do
 		local slot = s[kind]
 		if slot then
 			for _, e in slot.q do
@@ -196,7 +231,7 @@ end
 -- Claims quest `index` of period `kind`. Returns ok, code, reward?. Codes: OK, INVALID_PAYLOAD, UNKNOWN_QUEST,
 -- NOT_COMPLETE, ALREADY_CLAIMED. The caller grants the reward and calls unclaim() if the grant fails.
 function QuestRules.claim(s: any, kind: any, index: any, now: number): (boolean, string, Reward?)
-	if (kind ~= "day" and kind ~= "week") or type(index) ~= "number" or index ~= math.floor(index) then
+	if (kind ~= "day" and kind ~= "week" and kind ~= "once") or type(index) ~= "number" or index ~= math.floor(index) then
 		return false, "INVALID_PAYLOAD", nil
 	end
 	local slot = s[kind]
@@ -216,7 +251,7 @@ function QuestRules.claim(s: any, kind: any, index: any, now: number): (boolean,
 	if kind == "day" then
 		bumpStreak(s, slot.p)
 	end
-	return true, "OK", { kind = kind, id = e.id, credits = d.credits, xp = d.xp }
+	return true, "OK", rewardOf(kind, e.id, d)
 end
 
 -- Undo a claim whose grant failed (streak changes are kept: they carry no reward).
@@ -246,7 +281,7 @@ function QuestRules.claimable(s: any): number
 	if type(s) ~= "table" then
 		return 0
 	end
-	for _, kind in KINDS do
+	for _, kind in ALL do
 		local slot = s[kind]
 		if slot then
 			for _, e in slot.q do
@@ -269,7 +304,7 @@ function QuestRules.view(s: any, now: number): any
 	local today = QuestRules.periodIndex("day", now)
 	out.streak = if s.streak and s.streak.d >= today - 1 then s.streak.n else 0
 	out.claimed = s.claimed or 0
-	for _, kind in KINDS do
+	for _, kind in ALL do
 		local slot = s[kind]
 		local list = {}
 		if slot then
@@ -287,11 +322,14 @@ function QuestRules.view(s: any, now: number): any
 						claimed = e.c ~= 0,
 						credits = d.credits,
 						xp = d.xp,
+						materials = d.materials,
+						catalysts = d.catalysts,
 					})
 				end
 			end
 		end
-		out[kind] = { endsAt = if slot then QuestRules.periodEnds(kind, slot.p) else 0, list = list }
+		local endsAt = if slot and kind ~= "once" then QuestRules.periodEnds(kind, slot.p) else 0
+		out[kind] = { endsAt = endsAt, list = list }
 	end
 	return out
 end
